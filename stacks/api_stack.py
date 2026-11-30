@@ -773,6 +773,9 @@ class ApiStack(cdk.Stack):
 
         # /api/config/status + /api/config/activate (BUG-030-01)
         config.add_resource("status").add_method("GET", integration, **auth_opts)
+        health_api = config.add_resource("health-api")
+        health_api.add_method("GET", integration, **auth_opts)
+        health_api.add_method("POST", integration, **auth_opts)
         config.add_resource("activate").add_method("POST", integration, **auth_opts)
 
         # /api/config/setup-timer (Setup Time Measurement)

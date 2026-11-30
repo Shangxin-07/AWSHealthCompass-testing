@@ -1232,6 +1232,14 @@ def handle_reconcile(event, context):
     """POST /api/reconcile — trigger reconciliation Lambda async."""
     if not RECONCILIATION_FUNCTION_NAME:
         return _error(500, "SYS_CONFIG_ERROR", "Reconciliation function not configured.")
+    try:
+        setting = _config_table().get_item(Key={"pk": "HEALTH_API_SETTINGS"}).get("Item") or {}
+    except ClientError:
+        logger.exception("Failed to read Health API setting")
+        return _error(500, "SYS_INTERNAL_ERROR", "Failed to read the Health API setting.")
+    if not setting.get("enabled"):
+        return _error(409, "HEALTH_API_DISABLED",
+                      "Connection to Health API disabled. Turn on 'Read Health API events' in Configuration.")
 
     try:
         _lambda_client.invoke(

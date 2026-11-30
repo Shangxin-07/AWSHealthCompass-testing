@@ -2,6 +2,7 @@
 
 GET /api/system/status  — background jobs, queues and alarms at a glance
 GET /api/accounts       — per-account totals across campaigns (from stats)
+GET/POST /api/config/health-api — "Read Health API events" switch (default off)
 """
 from __future__ import annotations
 
@@ -34,6 +35,9 @@ QUEUES = (
 SYNC_STALE_SECONDS = 2 * 3600        # hourly schedule + slack
 RECONCILE_STALE_SECONDS = 26 * 3600  # daily schedule + slack
 _OPEN_STATUSES = ("ACTIVE", "PARTIAL")
+# Read by the Reconciliation Lambda too; absent means off.
+HEALTH_API_SETTINGS_PK = "HEALTH_API_SETTINGS"
+HEALTH_API_DISABLED_MESSAGE = "Connection to Health API disabled."
 
 _sqs = boto3.client("sqs")
 _cloudwatch = boto3.client("cloudwatch")
@@ -146,11 +150,18 @@ def handle_system_status(event, context):
     try:
         sync = cfg.get_item(Key={"pk": "SYNC_STATE"}).get("Item") or {}
         recon = cfg.get_item(Key={"pk": "RECONCILE_STATE"}).get("Item") or {}
+        health_api = cfg.get_item(Key={"pk": HEALTH_API_SETTINGS_PK}).get("Item") or {}
     except ClientError:
         logger.exception("Failed to read job state")
         return dh._error(500, "SYS_INTERNAL_ERROR", "Failed to read job state.")
 
     s, r = _sync_status(sync, now), _reconcile_status(recon, now)
+    if not health_api.get("enabled"):
+        # Reconciliation is switched off, so its last result doesn't matter.
+        r.update(state="warning", message=HEALTH_API_DISABLED_MESSAGE, result="disabled",
+                 errorCodes=[], healthApiEnabled=False)
+    else:
+        r["healthApiEnabled"] = True
     queues = _queue_depths()
     alarms = _alarms_firing()
     dlq_total = sum(q.get("visible", 0) + q.get("inFlight", 0) for q in queues.values() if q.get("dlq"))
@@ -227,3 +238,37 @@ def handle_accounts_summary(event, context):
         rows.append(acc)
     rows.sort(key=lambda r: (-r["pending"], r["nearestDeadline"] or "9999", r["accountId"]))
     return dh._success(200, {"scope": scope, "campaigns": len(campaigns), "accounts": rows})
+
+
+# ---------------------------------------------------------------- Health API switch
+
+def _health_api_view(item: dict) -> dict:
+    return {"enabled": bool(item.get("enabled")), "updatedBy": item.get("updated_by"),
+            "updatedAt": item.get("updated_at")}
+
+
+def handle_health_api_get(event, context):
+    """GET /api/config/health-api."""
+    try:
+        item = dh._config_table().get_item(Key={"pk": HEALTH_API_SETTINGS_PK}).get("Item") or {}
+    except ClientError:
+        logger.exception("Failed to read Health API setting")
+        return dh._error(500, "SYS_INTERNAL_ERROR", "Failed to read the Health API setting.")
+    return dh._success(200, _health_api_view(item))
+
+
+def handle_health_api_set(event, context):
+    """POST /api/config/health-api {enabled: bool} (Admins)."""
+    body = dh._parse_body(event)
+    if not isinstance(body, dict) or not isinstance(body.get("enabled"), bool):
+        return dh._error(400, "INVALID_PARAM", "enabled (boolean) is required.")
+    auth = (event.get("requestContext") or {}).get("authorizer") or {}
+    item = {"pk": HEALTH_API_SETTINGS_PK, "enabled": body["enabled"], "updated_at": dh._now_iso(),
+            "updated_by": str(auth.get("userId") or auth.get("principalId") or "unknown")[:256]}
+    try:
+        dh._config_table().put_item(Item=item)
+    except ClientError:
+        logger.exception("Failed to save Health API setting")
+        return dh._error(500, "SYS_INTERNAL_ERROR", "Failed to save the Health API setting.")
+    logger.info("Read Health API events %s — by=%s", "enabled" if body["enabled"] else "disabled", item["updated_by"])
+    return dh._success(200, _health_api_view(item))

@@ -204,6 +204,7 @@ Compass is a beta reference sample. A single deployment integrates with **either
 - Real-time ingestion via EventBridge rule (org-level, us-west-2) with cross-region forwarding to SQS in us-east-1
 - SQS Ingestion Queue → Processor Lambda via Lambda Event Source Mapping (batch_size=1)
 - Daily scheduled reconciliation via Health API call — catches any events missed by EventBridge; also triggerable on-demand
+- **Read Health API events** (Configuration page, Admins; **off by default**) — reconciliation calls the Health API only when this is on. Turn it on in the account that is the AWS Health delegated administrator; elsewhere the organisational API is denied. While off, System Status shows "Connection to Health API disabled." as a warning and on-demand reconciliation is refused. Stored as `HEALTH_API_SETTINGS` in ConfigTable.
 - Filter by event category (`scheduledChange`, `accountNotification`) and actionability (`ACTION_REQUIRED`, `ACTION_MAY_BE_REQUIRED`)
 - Dispatch window — customer selects which event type codes create tickets (prefix wildcards supported, e.g., `AWS_EKS_*`)
 - Deduplication by campaign ID — re-ingestion updates existing campaigns, preserves ticket status

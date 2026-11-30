@@ -21,6 +21,7 @@ def rec():
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     m._config_table = MagicMock()
+    m._config_table.get_item.return_value = {"Item": {"pk": "HEALTH_API_SETTINGS", "enabled": True}}
     m._lambda_client = MagicMock()
     m._load_config = lambda: {}
     return m
@@ -55,6 +56,24 @@ def test_completes_in_one_run_with_plenty_of_time(rec):
     out = rec.lambda_handler({"detail-type": "Scheduled Event"}, Ctx(100))
     assert out["status"] == "completed" and out["events_ingested"] == 5
     rec._lambda_client.invoke.assert_not_called()
+
+
+@pytest.mark.parametrize("setting", [{}, {"Item": {"pk": "HEALTH_API_SETTINGS", "enabled": False}}])
+def test_skips_without_calling_health_when_switch_is_off(rec, setting):
+    rec._config_table.get_item.return_value = setting
+    rec._list_health_events = MagicMock()
+    out = rec.lambda_handler({"detail-type": "Scheduled Event"}, Ctx(100))
+    assert out == {"status": "skipped", "reason": "health_api_disabled"}
+    rec._list_health_events.assert_not_called()
+    rec._config_table.put_item.assert_not_called()      # no guard, no RECONCILE_STATE overwrite
+
+
+def test_unreadable_switch_counts_as_off(rec):
+    rec._config_table.get_item.side_effect = ClientError(
+        {"Error": {"Code": "AccessDeniedException", "Message": "x"}}, "GetItem")
+    rec._list_health_events = MagicMock()
+    assert rec.lambda_handler({"detail-type": "Scheduled Event"}, Ctx(100))["reason"] == "health_api_disabled"
+    rec._list_health_events.assert_not_called()
 
 
 def test_hands_off_with_cursor_then_resumes(rec):
