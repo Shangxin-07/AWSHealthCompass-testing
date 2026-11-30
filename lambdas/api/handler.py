@@ -975,6 +975,17 @@ _ROUTES[("POST", "/api/alerts/approve")] = handle_alerts_approve
 _ROUTES[("POST", "/api/alerts/revoke")] = handle_alerts_revoke
 _ROUTES[("POST", "/api/alerts/send")] = handle_alerts_send
 _ROUTES[("GET", "/api/system/status")] = handle_system_status
+try:
+    from snow_defaults_handlers import (  # noqa: E402
+        handle_lookup as _snow_lookup, handle_ticket_defaults_get as _snow_defaults_get,
+        handle_ticket_defaults_save as _snow_defaults_save)
+except ImportError:
+    from lambdas.api.snow_defaults_handlers import (  # noqa: E402
+        handle_lookup as _snow_lookup, handle_ticket_defaults_get as _snow_defaults_get,
+        handle_ticket_defaults_save as _snow_defaults_save)
+_ROUTES[("GET", "/api/config/servicenow/ticket-defaults")] = _snow_defaults_get
+_ROUTES[("POST", "/api/config/servicenow/ticket-defaults")] = _snow_defaults_save
+_ROUTES[("GET", "/api/config/servicenow/lookup")] = _snow_lookup
 _ROUTES[("GET", "/api/config/health-api")] = handle_health_api_get
 _ROUTES[("POST", "/api/config/health-api")] = handle_health_api_set
 _ROUTES[("GET", "/api/accounts")] = handle_accounts_summary
