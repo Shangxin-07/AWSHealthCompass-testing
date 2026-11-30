@@ -30,7 +30,14 @@ logger = logging.getLogger("compass")
 
 _CONFIG_TABLE = os.environ.get("CONFIG_TABLE", "compass-config")
 _SNOW_SECRET_ARN = os.environ.get("SERVICENOW_SECRET_ARN", "")
-_SNOW_SECRET_NAME = "compass/servicenow-credentials"  # nosec B105 — Secrets Manager logical path, not a credential
+_SNOW_SECRET_NAME = "compass/servicenow-credentials"
+# SERVICENOW_SECRET_ARN is set only when the CompassServiceNow stack is
+# deployed (-c deploy_servicenow=true); without it there's nowhere (and no
+# permission) to store credentials and no Lambda to create tickets.
+SNOW_NOT_DEPLOYED_MESSAGE = (
+    "The ServiceNow integration isn't deployed in this account. "
+    "Redeploy Compass with -c deploy_servicenow=true, then save the connection again."
+)  # nosec B105 — Secrets Manager logical path, not a credential
 _AWS_REGION = os.environ.get("AWS_REGION", "us-east-1")
 CORS_ORIGIN = os.environ.get("CORS_ALLOW_ORIGIN", "*")
 
@@ -90,6 +97,9 @@ def handle_servicenow_test(event, context):
     are absent from the body, reads existing values from Secrets Manager.
     FINDING-1: SSRF validation enforced on instanceUrl.
     """
+    if not _SNOW_SECRET_ARN:
+        return _success(200, {"valid": False, "errors": [SNOW_NOT_DEPLOYED_MESSAGE]})
+
     # Rate limiting (FINDING-07)
     rate_err = _check_rate_limit()
     if rate_err:
@@ -197,6 +207,8 @@ def handle_servicenow_save(event, context):
     - If present with non-empty string → update that credential.
     - instanceUrl, clientId, username are always required.
     """
+    if not _SNOW_SECRET_ARN:
+        return _error(409, "SNOW_NOT_DEPLOYED", SNOW_NOT_DEPLOYED_MESSAGE)
     body = _parse_body(event)
     if body is None:
         return _error(400, "CFG_INVALID_REQUEST", "Request body must be valid JSON")

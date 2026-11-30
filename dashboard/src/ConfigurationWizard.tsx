@@ -316,23 +316,29 @@ export default function ConfigurationWizard({ config, onSave }: Props) {
     // silently widening dispatch to the broadest setting).
     let dispatchFailed = false;
 
+    // Steps 1-2 are prerequisites: everything after them is validated
+    // against the saved connection and platform, so a failure there would
+    // only produce misleading follow-on errors (e.g. "jiraProject is
+    // required" for a ServiceNow setup). Stop at the first one.
+    const stop = (msg: string) => { errors.push(msg); setSaving(false); setSaveErrors(errors); };
+
     // 1. Save connections for enabled platforms
     if (enabledPlatforms.includes('jira') && jiraBaseUrl && jiraEmail && jiraApiToken) {
       try {
         await apiFetch('/config/jira', { method: 'POST', body: JSON.stringify({ baseUrl: jiraBaseUrl, email: jiraEmail, apiToken: jiraApiToken }) });
-      } catch (e: any) { errors.push(`JIRA connection: ${e.message}`); }
+      } catch (e: any) { return stop(`JIRA connection: ${serverErrorMessage(e)} Nothing else was saved.`); }
     }
     if (enabledPlatforms.includes('servicenow') && snowAllFieldsFilled) {
       try {
         await apiFetch('/config/servicenow', { method: 'POST', body: JSON.stringify({ instanceUrl: snowInstanceUrl, clientId: snowClientId, clientSecret: snowClientSecret, username: snowUsername, password: snowPassword }) });
         setSnowClientSecret(''); setSnowPassword('');
-      } catch (e: any) { errors.push(`ServiceNow connection: ${e.message}`); }
+      } catch (e: any) { return stop(`ServiceNow connection: ${serverErrorMessage(e)} Nothing else was saved.`); }
     }
 
     // 2. Save enabled platforms via new integrations endpoint
     try {
       await apiFetch('/config/integrations', { method: 'PUT', body: JSON.stringify({ platforms: enabledPlatforms }) });
-    } catch (e: any) { errors.push(`Platform selection: ${e.message}`); }
+    } catch (e: any) { return stop(`Platform selection: ${serverErrorMessage(e)} Nothing else was saved.`); }
 
     // 3. Save routing — include fields for ALL enabled platforms in one call
     const routingBody: any = {};
@@ -347,7 +353,7 @@ export default function ConfigurationWizard({ config, onSave }: Props) {
     if (Object.keys(routingBody).length > 0) {
       try {
         await apiFetch('/config/routing/default', { method: 'POST', body: JSON.stringify(routingBody) });
-      } catch (e: any) { errors.push(`Default routing: ${e.message}`); }
+      } catch (e: any) { errors.push(`Default routing: ${serverErrorMessage(e)}`); }
     }
 
     const validMappings = accountMappings.filter(m => m.account_id && (m.jira_project || m.snow_assignment_group_id));
@@ -365,7 +371,7 @@ export default function ConfigurationWizard({ config, onSave }: Props) {
         if (preview?.importId) {
           await apiFetch('/config/routing/import/confirm', { method: 'POST', body: JSON.stringify({ importId: preview.importId }) });
         }
-      } catch (e: any) { errors.push(`Account mappings: ${e.message}`); }
+      } catch (e: any) { errors.push(`Account mappings: ${serverErrorMessage(e)}`); }
     }
 
     // 3.5 Save tag-routing strategy — sequenced BEFORE
