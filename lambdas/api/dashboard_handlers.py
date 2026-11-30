@@ -997,6 +997,9 @@ def handle_config_summary(event, context):
             "credentialsConfigured": credentials_configured,
             # JIRA validated user email
             "validatedUserEmail": jira_item.get("validated_user_email", "") if jira_item else "",
+            # Non-secret connection fields, so Edit Connections can pre-fill them.
+            "email": jira_item.get("jira_email", "") if jira_item else "",
+            "validatedUser": jira_item.get("validated_user", "") if jira_item else "",
         },
         # ServiceNow connection status
         # SECURITY: Allowlist extraction only — see the security note.
@@ -1005,6 +1008,13 @@ def handle_config_summary(event, context):
             "validated": snow_item.get("validated", False) if snow_item else False,
             "validatedAt": snow_item.get("validated_at", "") if snow_item else "",
             "authType": snow_item.get("auth_type", "") if snow_item else "",
+            # Non-secret connection fields, so Edit Connections can pre-fill
+            # them (the client secret and password stay in Secrets Manager).
+            "clientId": snow_item.get("client_id", "") if snow_item else "",
+            "username": snow_item.get("username", "") if snow_item else "",
+            "validatedUser": snow_item.get("validated_user", "") if snow_item else "",
+            "credentialsConfigured": bool(snow_item and snow_item.get("secret_arn")
+                                          and snow_item.get("validated") is True),
         },
         "routing": {
             "defaultProject": routing_item.get("jira_project", "") if routing_item else "",
