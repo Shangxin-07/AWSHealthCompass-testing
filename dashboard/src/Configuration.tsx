@@ -6,6 +6,7 @@ import ConfigurationWizard from './ConfigurationWizard';
 import ConfigurationSummary from './ConfigurationSummary';
 import SpaceBetween from '@cloudscape-design/components/space-between';
 import HealthApiToggle from './HealthApiToggle';
+import SnowTicketFields from './SnowTicketFields';
 
 interface Props {
   config: OnboardingConfig | null;
@@ -78,6 +79,7 @@ export default function Configuration({ config, onSave }: Props) {
         onRunWizard={() => setForceWizard(true)}
         onConfigChanged={onSave}
       />
+      {(config.platforms || []).includes('servicenow') && config.servicenow?.validated && <SnowTicketFields />}
       <HealthApiToggle />
     </SpaceBetween>
   );

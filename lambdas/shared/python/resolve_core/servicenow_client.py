@@ -496,8 +496,32 @@ class ServiceNowClient(ITSMClient):
         else:
             body["category"] = "Cloud"
             body["subcategory"] = "AWS"
+            # Configured ticket defaults (channel, category, subcategory,
+            # service, caller) are incident fields; they replace the above.
+            body.update(getattr(request, "extra_fields", None) or {})
 
         return body
+
+    # ------------------------------------------------------------------
+    # Lookups (Configuration → ServiceNow ticket fields)
+    # ------------------------------------------------------------------
+
+    _LOOKUPS = {
+        "service": ("cmdb_ci_service", "nameLIKE{q}", "sys_id,name"),
+        "user": ("sys_user", "active=true^nameLIKE{q}^ORuser_nameLIKE{q}", "sys_id,name,user_name"),
+    }
+
+    def lookup(self, kind: str, text: str, limit: int = 20) -> List[dict]:
+        """Name search for a service or user: [{sysId, name, detail}]."""
+        table, query, fields = self._LOOKUPS[kind]
+        q = re.sub(r"[\^=@]", "", str(text or ""))[:80].strip()   # no encoded-query operators
+        if len(q) < 2:
+            return []
+        params = (f"sysparm_query={quote(query.format(q=q) + '^ORDERBYname')}"
+                  f"&sysparm_fields={fields}&sysparm_limit={int(limit)}")
+        resp = self._request_with_retry("GET", f"/api/now/table/{table}?{params}", body=None)
+        return [{"sysId": r.get("sys_id", ""), "name": r.get("name", ""), "detail": r.get("user_name", "")}
+                for r in resp.get("result", []) if isinstance(r, dict) and r.get("sys_id")]
 
     def _parse_ticket_ref(self, ticket_id: str) -> tuple:
         """Parse 'table/sys_id' format. Falls back to incident."""

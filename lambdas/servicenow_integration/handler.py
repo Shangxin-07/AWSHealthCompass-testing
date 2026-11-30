@@ -27,6 +27,7 @@ from resolve_core.servicenow_formatter import ServiceNowFormatter
 from resolve_core.itsm_client import ITSMAPIError
 from resolve_core.config_schema import PK_SNOW_CONNECTION
 from resolve_core.constants import TICKET_SUMMARY_PREFIX
+from resolve_core import snow_ticket_defaults
 from resolve_core.ticket_builder import format_account_display
 
 logger = logging.getLogger("compass")
@@ -144,6 +145,15 @@ def lambda_handler(event: dict, context: Any) -> dict:
     return {"batchItemFailures": batch_item_failures}
 
 
+def _ticket_defaults() -> Optional[dict]:
+    """Configured incident field defaults; None if unset or unreadable."""
+    try:
+        return _config_table.get_item(Key={"pk": snow_ticket_defaults.PK}).get("Item")
+    except ClientError:
+        logger.warning("snow_ticket_defaults_read_failed — creating ticket without them")
+        return None
+
+
 def _create_ticket(client: ServiceNowClient, payload: dict, snow_target: dict) -> Optional[dict]:
     """Create a ServiceNow record for this event's account.
 
@@ -192,14 +202,17 @@ def _create_ticket(client: ServiceNowClient, payload: dict, snow_target: dict) -
         csv_needed=csv_needed,
     )
 
+    defaults = _ticket_defaults() if record_type == "incident" else None
+    impact, urgency = snow_ticket_defaults.levels(defaults)
     request = TicketCreateRequest(
         campaign_id=campaign_id,
         summary=summary[:160],
         description_content=content,
         routing_target=assignment_group_id,
         due_date=content.due_date,
-        urgency=2,
-        impact=2,
+        urgency=urgency,
+        impact=impact,
+        extra_fields=snow_ticket_defaults.incident_fields(defaults),
         labels=[],
         record_type=record_type,
         correlation_id=campaign_id,

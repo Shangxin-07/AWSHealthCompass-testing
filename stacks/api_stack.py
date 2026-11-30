@@ -749,6 +749,10 @@ class ApiStack(cdk.Stack):
         servicenow.add_method("POST", integration, **auth_opts)
         servicenow.add_method("DELETE", integration, **auth_opts)
         servicenow.add_resource("test").add_method("POST", integration, **auth_opts)
+        snow_defaults = servicenow.add_resource("ticket-defaults")
+        snow_defaults.add_method("GET", integration, **auth_opts)
+        snow_defaults.add_method("POST", integration, **auth_opts)
+        servicenow.add_resource("lookup").add_method("GET", integration, **auth_opts)
 
         # /api/config/routing
         routing = config.add_resource("routing")

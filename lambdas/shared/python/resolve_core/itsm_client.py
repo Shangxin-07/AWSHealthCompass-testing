@@ -88,6 +88,8 @@ class TicketCreateRequest:
     labels: List[str] = field(default_factory=list)
     record_type: str = "Task"
     correlation_id: Optional[str] = None
+    # Platform field overrides (SNOW incident fields from ticket defaults).
+    extra_fields: Dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
