@@ -4,6 +4,8 @@ import Spinner from '@cloudscape-design/components/spinner';
 import type { OnboardingConfig } from './types';
 import ConfigurationWizard from './ConfigurationWizard';
 import ConfigurationSummary from './ConfigurationSummary';
+import SpaceBetween from '@cloudscape-design/components/space-between';
+import HealthApiToggle from './HealthApiToggle';
 
 interface Props {
   config: OnboardingConfig | null;
@@ -56,21 +58,27 @@ export default function Configuration({ config, onSave }: Props) {
 
   if (showWizard) {
     return (
-      <ConfigurationWizard
-        config={config}
-        onSave={() => {
-          setForceWizard(false);
-          onSave();
-        }}
-      />
+      <SpaceBetween size="l">
+        <ConfigurationWizard
+          config={config}
+          onSave={() => {
+            setForceWizard(false);
+            onSave();
+          }}
+        />
+        <HealthApiToggle />
+      </SpaceBetween>
     );
   }
 
   return (
-    <ConfigurationSummary
-      config={config}
-      onRunWizard={() => setForceWizard(true)}
-      onConfigChanged={onSave}
-    />
+    <SpaceBetween size="l">
+      <ConfigurationSummary
+        config={config}
+        onRunWizard={() => setForceWizard(true)}
+        onConfigChanged={onSave}
+      />
+      <HealthApiToggle />
+    </SpaceBetween>
   );
 }

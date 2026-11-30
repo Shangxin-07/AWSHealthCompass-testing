@@ -32,6 +32,7 @@ def env(monkeypatch):
                  ([{"AttributeName": keys[1], "KeyType": "RANGE"}] if len(keys) > 1 else [])
             r.create_table(TableName=name, BillingMode="PAY_PER_REQUEST", KeySchema=ks,
                            AttributeDefinitions=[s(k) for k in keys])
+        r.Table("compass-config").put_item(Item={"pk": "HEALTH_API_SETTINGS", "enabled": True})
         sqs = boto3.client("sqs", region_name="us-east-1")
         for q in ("compass-ingestion", "compass-ingestion-dlq", "compass-jira-integration", "compass-jira-integration-dlq"):
             sqs.create_queue(QueueName=q)
@@ -135,3 +136,40 @@ def test_accounts_summary_across_campaigns(env):
     allb = json.loads(sh.handle_accounts_summary({"queryStringParameters": {"scope": "all"}}, None)["body"])
     assert {a["accountId"]: a["pending"] for a in allb["accounts"]}["600000000002"] == 1
     assert sh.handle_accounts_summary({"queryStringParameters": {"scope": "bogus"}}, None)["statusCode"] == 400
+
+
+def test_health_api_switch_defaults_off_and_replaces_reconcile_error(env):
+    sh, dh, r, sqs = env
+    cfg = r.Table("compass-config")
+    cfg.delete_item(Key={"pk": "HEALTH_API_SETTINGS"})
+    recent = iso(datetime.now(timezone.utc) - timedelta(minutes=10))
+    cfg.put_item(Item={"pk": "SYNC_STATE", "updated_at": recent, "last_sync_status": "success"})
+    cfg.put_item(Item={"pk": "RECONCILE_STATE", "status": "failed", "completed_at": recent,
+                       "error_details": [{"errorCode": "CONN_HEALTH_API_FAILED"}]})
+    b = _status(sh)
+    assert b["reconciliation"]["state"] == "warning"
+    assert b["reconciliation"]["message"] == "Connection to Health API disabled."
+    assert b["reconciliation"]["errorCodes"] == [] and b["reconciliation"]["healthApiEnabled"] is False
+    assert "CONN_HEALTH_API_FAILED" not in json.dumps(b["problems"])
+
+    get = lambda: json.loads(sh.handle_health_api_get({}, None)["body"])
+    assert get()["enabled"] is False
+    ctx = {"requestContext": {"authorizer": {"userId": "admin@example.org"}}}
+    out = sh.handle_health_api_set({"body": json.dumps({"enabled": True}), **ctx}, None)
+    assert out["statusCode"] == 200
+    assert get() == {"enabled": True, "updatedBy": "admin@example.org", "updatedAt": get()["updatedAt"]}
+    assert _status(sh)["reconciliation"]["message"].startswith("Last Reconciliation failed")
+    assert sh.handle_health_api_set({"body": json.dumps({"enabled": "on"})}, None)["statusCode"] == 400
+
+
+def test_reconcile_now_refused_while_switch_off(env):
+    sh, dh, r, sqs = env
+    r.Table("compass-config").delete_item(Key={"pk": "HEALTH_API_SETTINGS"})
+    dh.RECONCILIATION_FUNCTION_NAME = "compass-reconciliation"
+    out = dh.handle_reconcile({}, None)
+    assert out["statusCode"] == 409 and "HEALTH_API_DISABLED" in out["body"]
+
+
+def test_health_api_routes_registered():
+    src = open(os.path.join(ROOT, "lambdas/api/handler.py")).read()
+    assert '("GET", "/api/config/health-api")' in src and '("POST", "/api/config/health-api")' in src

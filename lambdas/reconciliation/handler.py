@@ -381,6 +381,16 @@ def _time_low(context: Any) -> bool:
     return getter() < _TIME_BUDGET_MARGIN_MS
 
 
+def _health_api_enabled() -> bool:
+    """The "Read Health API events" switch; absent or unreadable means off."""
+    try:
+        item = _config_table.get_item(Key={"pk": "HEALTH_API_SETTINGS"}).get("Item") or {}
+    except ClientError:
+        logger.error("Failed to read HEALTH_API_SETTINGS — treating as disabled")
+        return False
+    return bool(item.get("enabled"))
+
+
 def _write_state(
     status: str,
     trigger: str,
@@ -1173,6 +1183,12 @@ def lambda_handler(event: dict, context: Any) -> dict:
             datetime.now(timezone.utc)
             - timedelta(hours=_DEFAULT_LOOKBACK_HOURS)
         ).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # Step 1b: "Read Health API events" switch (Configuration; default off).
+    # Checked for new runs only — a continuation finishes the run it belongs to.
+    if continuation is None and not _health_api_enabled():
+        logger.info("Reconciliation skipped — Health API connection disabled")
+        return {"status": "skipped", "reason": "health_api_disabled"}
 
     # Step 2: Acquire concurrency guard (Design)
     if not _acquire_guard(now_iso, run_id, continuation):

@@ -952,9 +952,11 @@ except ImportError:
 _ROUTES[("POST", "/api/test/route")] = _handle_test_route
 
 try:
-    from status_handlers import handle_accounts_summary, handle_system_status  # noqa: E402
+    from status_handlers import (  # noqa: E402
+        handle_accounts_summary, handle_health_api_get, handle_health_api_set, handle_system_status)
 except ImportError:
-    from lambdas.api.status_handlers import handle_accounts_summary, handle_system_status  # noqa: E402
+    from lambdas.api.status_handlers import (  # noqa: E402
+        handle_accounts_summary, handle_health_api_get, handle_health_api_set, handle_system_status)
 
 try:
     from alert_handlers import (  # noqa: E402
@@ -973,6 +975,8 @@ _ROUTES[("POST", "/api/alerts/approve")] = handle_alerts_approve
 _ROUTES[("POST", "/api/alerts/revoke")] = handle_alerts_revoke
 _ROUTES[("POST", "/api/alerts/send")] = handle_alerts_send
 _ROUTES[("GET", "/api/system/status")] = handle_system_status
+_ROUTES[("GET", "/api/config/health-api")] = handle_health_api_get
+_ROUTES[("POST", "/api/config/health-api")] = handle_health_api_set
 _ROUTES[("GET", "/api/accounts")] = handle_accounts_summary
 
 # ===================================================================
