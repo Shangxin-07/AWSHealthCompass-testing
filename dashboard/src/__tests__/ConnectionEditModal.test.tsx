@@ -426,14 +426,14 @@ describe('ConnectionEditModal — Save', () => {
     vi.clearAllMocks();
   });
 
-  it('Save button calls PUT /config/integrations then POST /config/jira', async () => {
+  it('Save button calls POST /config/jira then PUT /config/integrations', async () => {
     const user = userEvent.setup();
     const onSave = vi.fn();
 
     // Mock both API calls as successful
     mockApiFetch
-      .mockResolvedValueOnce({}) // PUT /config/integrations
-      .mockResolvedValueOnce({ validatedUser: 'automation@company.com' }); // POST /config/jira
+      .mockResolvedValueOnce({ validatedUser: 'automation@company.com' }) // POST /config/jira
+      .mockResolvedValueOnce({}); // PUT /config/integrations
 
     await renderModal({ config: makeJiraConfig(), onSave });
 
@@ -981,5 +981,74 @@ describe('ConnectionEditModal — Credential Sentinel Pattern', () => {
       expect(screen.getByText('Configured')).toBeInTheDocument();
       expect(screen.getByRole('button', { name: /Change JIRA API Token/i })).toBeInTheDocument();
     });
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// Tests: first-time ServiceNow setup (no stored credentials)
+// ---------------------------------------------------------------------------
+
+function makeFirstTimeSnowConfig(): OnboardingConfig {
+  return {
+    platform: 'servicenow',
+    platforms: ['servicenow'],
+    servicenow: { instanceUrl: '', validated: false } as any,
+    setupComplete: false,
+  };
+}
+
+async function fillSnow(user: ReturnType<typeof userEvent.setup>) {
+  await user.type(await screen.findByPlaceholderText('https://yourorg.service-now.com'), 'https://myorg.service-now.com');
+  await user.type(screen.getByPlaceholderText('OAuth Client ID'), 'client-1');
+  await user.type(screen.getByPlaceholderText('resolve_integration'), 'aws_health_integration');
+  await user.type(getPasswordInput(0), 'the-secret');
+  await user.type(getPasswordInput(1), 'the-password');
+}
+
+describe('ConnectionEditModal — first-time ServiceNow', () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it('enables Test Connection once all fields are typed, and sends the typed credentials', async () => {
+    const user = userEvent.setup();
+    mockApiFetch.mockResolvedValue({ valid: true, displayName: 'AWS Health Integration', roles: ['itil'] });
+    await renderModal({ config: makeFirstTimeSnowConfig() });
+    const testBtn = await screen.findByTestId('test-snow-connection');
+    expect(testBtn).toBeDisabled();
+    await fillSnow(user);
+    expect(testBtn).not.toBeDisabled();
+    await user.click(testBtn);
+    await waitFor(() => expect(mockApiFetch).toHaveBeenCalledWith('/config/servicenow/test', expect.anything()));
+    const body = JSON.parse((mockApiFetch.mock.calls.find(c => c[0] === '/config/servicenow/test')![1] as any).body);
+    expect(body).toMatchObject({ clientSecret: 'the-secret', password: 'the-password', username: 'aws_health_integration' });
+  });
+
+  it('saves the connection (with credentials) before the platform list', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn();
+    mockApiFetch.mockResolvedValue({});
+    await renderModal({ config: makeFirstTimeSnowConfig(), onSave });
+    await fillSnow(user);
+    await user.click(screen.getByTestId('save-connections'));
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    const paths = mockApiFetch.mock.calls.map(c => c[0]);
+    expect(paths.indexOf('/config/servicenow')).toBeLessThan(paths.indexOf('/config/integrations'));
+    const body = JSON.parse((mockApiFetch.mock.calls.find(c => c[0] === '/config/servicenow')![1] as any).body);
+    expect(body).toMatchObject({ clientSecret: 'the-secret', password: 'the-password' });
+  });
+
+  it('does not save the platform list when the connection save fails, and shows the server message', async () => {
+    const user = userEvent.setup();
+    mockApiFetch.mockImplementation(async (path: string) => {
+      if (path === '/config/servicenow') {
+        throw new Error('API 409: {"error": {"code": "SNOW_NOT_DEPLOYED", "message": "The ServiceNow integration isn\'t deployed in this account."}}');
+      }
+      return {};
+    });
+    await renderModal({ config: makeFirstTimeSnowConfig() });
+    await fillSnow(user);
+    await user.click(screen.getByTestId('save-connections'));
+    expect(await screen.findByText(/integration isn't deployed in this account/)).toBeInTheDocument();
+    expect(mockApiFetch.mock.calls.some(c => c[0] === '/config/integrations')).toBe(false);
   });
 });

@@ -12,6 +12,7 @@ import Container from '@cloudscape-design/components/container';
 import Header from '@cloudscape-design/components/header';
 import type { OnboardingConfig } from '../types';
 import { apiFetch } from '../api';
+import { serverErrorMessage } from '../errors';
 
 // --- Types ---
 
@@ -153,18 +154,24 @@ export default function ConnectionEditModal({ visible, config, onDismiss, onSave
   const jiraCredsConfigured = !!(config.jira?.credentialsConfigured || config.jira?.validated);
   const snowCredsConfigured = !!(config.servicenow?.credentialsConfigured || config.servicenow?.validated);
 
+  // With nothing stored there's no "Change" button to enter edit mode, so a
+  // typed credential must count as entered (first-time setup).
+  const jiraTokenEditing = jiraTokenEditMode || !jiraCredsConfigured;
+  const snowSecretEditing = snowSecretEditMode || !snowCredsConfigured;
+  const snowPasswordEditing = snowPasswordEditMode || !snowCredsConfigured;
+
   const canTestJira = !!(
     jiraBaseUrl.trim() && jiraEmail.trim() &&
     (
-      (jiraTokenEditMode && jiraApiToken.trim()) ||
-      (!jiraTokenEditMode && jiraCredsConfigured)
+      (jiraTokenEditing && jiraApiToken.trim()) ||
+      (!jiraTokenEditing && jiraCredsConfigured)
     )
   );
   const canTestSnow = !!(
     snowInstanceUrl.trim() && snowClientId.trim() && snowUsername.trim() &&
     (
-      ((snowSecretEditMode && snowClientSecret.trim()) || (!snowSecretEditMode && snowCredsConfigured)) &&
-      ((snowPasswordEditMode && snowPassword.trim()) || (!snowPasswordEditMode && snowCredsConfigured))
+      ((snowSecretEditing && snowClientSecret.trim()) || (!snowSecretEditing && snowCredsConfigured)) &&
+      ((snowPasswordEditing && snowPassword.trim()) || (!snowPasswordEditing && snowCredsConfigured))
     )
   );
   const canSave = (jiraEnabled || snowEnabled) && !saving;
@@ -226,7 +233,7 @@ export default function ConnectionEditModal({ visible, config, onDismiss, onSave
     try {
       const testBody: Record<string, string> = { baseUrl: jiraBaseUrl, email: jiraEmail };
       // Only include apiToken if user has entered a new value
-      if (jiraTokenEditMode && jiraApiToken.trim()) {
+      if (jiraTokenEditing && jiraApiToken.trim()) {
         testBody.apiToken = jiraApiToken;
       }
       const r = await apiFetch('/config/jira/test', {
@@ -260,10 +267,10 @@ export default function ConnectionEditModal({ visible, config, onDismiss, onSave
         username: snowUsername,
       };
       // Only include credential fields if user has entered new values
-      if (snowSecretEditMode && snowClientSecret.trim()) {
+      if (snowSecretEditing && snowClientSecret.trim()) {
         testBody.clientSecret = snowClientSecret;
       }
-      if (snowPasswordEditMode && snowPassword.trim()) {
+      if (snowPasswordEditing && snowPassword.trim()) {
         testBody.password = snowPassword;
       }
       const r = await apiFetch('/config/servicenow/test', {
@@ -347,8 +354,73 @@ export default function ConnectionEditModal({ visible, config, onDismiss, onSave
     const errors: string[] = [];
     const status: SaveStatus = { ...saveStatus };
 
-    // Step 1: Save enabled platforms (always)
-    if (status.integrations !== 'success') {
+    // Step 1: Save JIRA (always attempt if enabled — partial or full)
+    if (jiraEnabled && status.jira !== 'success') {
+      try {
+        const jiraBody: Record<string, string> = {
+          baseUrl: jiraBaseUrl,
+          email: jiraEmail,
+        };
+        // Only include apiToken if user activated edit mode AND typed a value
+        if (jiraTokenEditing && jiraApiToken.trim()) {
+          jiraBody.apiToken = jiraApiToken;
+        }
+        await apiFetch('/config/jira', {
+          method: 'POST',
+          body: JSON.stringify(jiraBody),
+        });
+        status.jira = 'success';
+      } catch (e: unknown) {
+        status.jira = 'error';
+        const errMsg = serverErrorMessage(e);
+        errors.push(`JIRA: ${errMsg}`);
+        // Auto-activate credential edit mode on auth failure
+        if (errMsg.toLowerCase().includes('credential') || errMsg.toLowerCase().includes('authentication')) {
+          setJiraTokenEditMode(true);
+        }
+      }
+    } else if (status.jira === 'pending') {
+      status.jira = 'skipped';
+    }
+
+    // Step 2: Save ServiceNow (always attempt if enabled — partial or full)
+    if (snowEnabled && status.servicenow !== 'success') {
+      try {
+        const snowBody: Record<string, string> = {
+          instanceUrl: snowInstanceUrl,
+          clientId: snowClientId,
+          username: snowUsername,
+        };
+        // Only include credential fields if user entered new values
+        if (snowSecretEditing && snowClientSecret.trim()) {
+          snowBody.clientSecret = snowClientSecret;
+        }
+        if (snowPasswordEditing && snowPassword.trim()) {
+          snowBody.password = snowPassword;
+        }
+        await apiFetch('/config/servicenow', {
+          method: 'POST',
+          body: JSON.stringify(snowBody),
+        });
+        status.servicenow = 'success';
+      } catch (e: unknown) {
+        status.servicenow = 'error';
+        const errMsg = serverErrorMessage(e);
+        errors.push(`ServiceNow: ${errMsg}`);
+        // Auto-activate credential edit mode on auth failure
+        if (errMsg.toLowerCase().includes('credential') || errMsg.toLowerCase().includes('authentication')) {
+          setSnowSecretEditMode(true);
+          setSnowPasswordEditMode(true);
+        }
+      }
+    } else if (status.servicenow === 'pending') {
+      status.servicenow = 'skipped';
+    }
+
+    // Step 3: Save enabled platforms — after the connections, because the
+    // backend accepts only platforms whose connection is validated.
+    // Skipped if a connection failed (it would only fail too).
+    if (errors.length === 0 && status.integrations !== 'success') {
       try {
         const platforms: string[] = [];
         if (jiraEnabled) platforms.push('jira');
@@ -360,75 +432,12 @@ export default function ConnectionEditModal({ visible, config, onDismiss, onSave
         status.integrations = 'success';
       } catch (e: unknown) {
         status.integrations = 'error';
-        errors.push(`Platform settings: ${parseApiError(e)}`);
+        errors.push(`Platform settings: ${serverErrorMessage(e)}`);
         setSaveStatus(status);
         setSaveError(errors.join('\n'));
         setSaving(false);
         return;
       }
-    }
-
-    // Step 2: Save JIRA (always attempt if enabled — partial or full)
-    if (jiraEnabled && status.jira !== 'success') {
-      try {
-        const jiraBody: Record<string, string> = {
-          baseUrl: jiraBaseUrl,
-          email: jiraEmail,
-        };
-        // Only include apiToken if user activated edit mode AND typed a value
-        if (jiraTokenEditMode && jiraApiToken.trim()) {
-          jiraBody.apiToken = jiraApiToken;
-        }
-        await apiFetch('/config/jira', {
-          method: 'POST',
-          body: JSON.stringify(jiraBody),
-        });
-        status.jira = 'success';
-      } catch (e: unknown) {
-        status.jira = 'error';
-        const errMsg = parseApiError(e);
-        errors.push(`JIRA: ${errMsg}`);
-        // Auto-activate credential edit mode on auth failure
-        if (errMsg.toLowerCase().includes('credential') || errMsg.toLowerCase().includes('authentication')) {
-          setJiraTokenEditMode(true);
-        }
-      }
-    } else if (status.jira === 'pending') {
-      status.jira = 'skipped';
-    }
-
-    // Step 3: Save ServiceNow (always attempt if enabled — partial or full)
-    if (snowEnabled && status.servicenow !== 'success') {
-      try {
-        const snowBody: Record<string, string> = {
-          instanceUrl: snowInstanceUrl,
-          clientId: snowClientId,
-          username: snowUsername,
-        };
-        // Only include credential fields if user entered new values
-        if (snowSecretEditMode && snowClientSecret.trim()) {
-          snowBody.clientSecret = snowClientSecret;
-        }
-        if (snowPasswordEditMode && snowPassword.trim()) {
-          snowBody.password = snowPassword;
-        }
-        await apiFetch('/config/servicenow', {
-          method: 'POST',
-          body: JSON.stringify(snowBody),
-        });
-        status.servicenow = 'success';
-      } catch (e: unknown) {
-        status.servicenow = 'error';
-        const errMsg = parseApiError(e);
-        errors.push(`ServiceNow: ${errMsg}`);
-        // Auto-activate credential edit mode on auth failure
-        if (errMsg.toLowerCase().includes('credential') || errMsg.toLowerCase().includes('authentication')) {
-          setSnowSecretEditMode(true);
-          setSnowPasswordEditMode(true);
-        }
-      }
-    } else if (status.servicenow === 'pending') {
-      status.servicenow = 'skipped';
     }
 
     setSaveStatus(status);
