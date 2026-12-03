@@ -116,6 +116,7 @@ ApiStack(app, "CompassApi",
     jira_fn=jira.jira_lambda,
     dashboard_bucket=core.dashboard_bucket,
     dashboard_distribution=core.dashboard_distribution,
+    dashboard_url=core.dashboard_url,
     event_generator_fn=test_tools.generator_fn if test_tools else None,
     servicenow_secret=servicenow.servicenow_secret if servicenow else None,
 )

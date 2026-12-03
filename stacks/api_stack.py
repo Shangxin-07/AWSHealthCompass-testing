@@ -48,6 +48,7 @@ class ApiStack(cdk.Stack):
                  jira_fn: lambda_.Function,
                  dashboard_bucket: s3.Bucket,
                  dashboard_distribution: cloudfront.Distribution,
+                 dashboard_url: str = None,
                  event_generator_fn: lambda_.Function = None,
                  servicenow_secret: secretsmanager.Secret = None,
                  **kwargs) -> None:
@@ -600,7 +601,7 @@ class ApiStack(cdk.Stack):
                     "<br><br>Username:<br>{username}"
                     "<br><br>Temporary password:<br>{####}"
                     "<br><br>Sign in at "
-                    f"https://{dashboard_distribution.distribution_domain_name}"
+                    f"{dashboard_url or 'https://' + dashboard_distribution.distribution_domain_name}"
                     "<br>You will be asked to choose a new password: at least 12 "
                     "characters with upper case, lower case, a digit and a symbol."
                 ),
