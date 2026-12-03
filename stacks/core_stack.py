@@ -32,6 +32,7 @@ from aws_cdk import (
     aws_ssm as ssm,
     aws_logs as logs,
     aws_wafv2 as wafv2,
+    aws_certificatemanager as acm,
 )
 from constructs import Construct
 
@@ -503,9 +504,13 @@ class CoreStack(cdk.Stack):
             code=cloudfront.FunctionCode.from_file(file_path="stacks/cloudfront/spa_rewrite.js"),
         )
 
+        domain_names, certificate = self._custom_domain()
+
         self.dashboard_distribution = cloudfront.Distribution(
             self, "DashboardDistribution",
             web_acl_id=cf_web_acl_id,  # full CLOUDFRONT WebACL ARN, or None
+            domain_names=domain_names or None,
+            certificate=certificate,
             default_behavior=cloudfront.BehaviorOptions(
                 origin=origins.S3Origin(
                     self.dashboard_bucket,
@@ -624,9 +629,21 @@ class CoreStack(cdk.Stack):
         # ---------------------------------------------------------------
         # CDK Outputs for cross-stack / post-deploy reference
         # ---------------------------------------------------------------
+        # Public dashboard URL: the first custom hostname, else CloudFront's.
+        self.dashboard_url = (
+            f"https://{domain_names[0]}" if domain_names
+            else f"https://{self.dashboard_distribution.distribution_domain_name}"
+        )
         CfnOutput(self, "DashboardUrl",
-            value=f"https://{self.dashboard_distribution.distribution_domain_name}",
-            description="Dashboard URL (CloudFront)",
+            value=self.dashboard_url,
+            description="Dashboard URL",
+        )
+        # CompassApi imported this before custom hostnames existed; keep the
+        # export so a deploy that adds domain_names doesn't fail on "export in use".
+        self.export_value(self.dashboard_distribution.distribution_domain_name)
+        CfnOutput(self, "DashboardCloudFrontDomain",
+            value=self.dashboard_distribution.distribution_domain_name,
+            description="CloudFront domain: the CNAME target for custom hostnames",
         )
         CfnOutput(self, "DashboardBucketName",
             value=self.dashboard_bucket.bucket_name,
@@ -638,3 +655,34 @@ class CoreStack(cdk.Stack):
         CfnOutput(self, "OpsAlertsTopicArn", value=self.ops_alerts_topic.topic_arn)
         CfnOutput(self, "PayloadBucketName", value=self.payload_bucket.bucket_name)
         CfnOutput(self, "JiraSecretArn", value=self.jira_secret.secret_arn)
+
+    def _custom_domain(self):
+        """Optional custom hostnames for the dashboard.
+
+        -c domain_names=a.example.com,b.example.com   first is the primary URL
+                                                      (invitation email, outputs)
+        -c certificate_arn=<ACM ARN in us-east-1>     must cover every name
+
+        CloudFront only accepts us-east-1 certificates. The certificate is
+        requested and DNS-validated outside this app (as with
+        cloudfront_web_acl_arn), so no CDK stack is needed in us-east-1.
+        Each name needs a DNS CNAME to the DashboardCloudFrontDomain output.
+        """
+        raw = self.node.try_get_context("domain_names") or ""
+        names = [n.strip().lower().rstrip(".") for n in raw.split(",") if n.strip()]
+        arn = self.node.try_get_context("certificate_arn")
+        if not names and not arn:
+            return [], None
+        if not names or not arn:
+            raise ValueError("domain_names and certificate_arn must be given together")
+        for n in names:
+            if not re.fullmatch(r"(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", n):
+                raise ValueError(f"domain_names: {n!r} is not a hostname")
+        if len(set(names)) != len(names):
+            raise ValueError("domain_names: duplicate hostname")
+        if not re.fullmatch(r"arn:aws:acm:us-east-1:\d{12}:certificate/[0-9a-f-]{36}", arn):
+            raise ValueError(
+                "certificate_arn must be an ACM certificate in us-east-1 "
+                "(CloudFront accepts no other region)"
+            )
+        return names, acm.Certificate.from_certificate_arn(self, "DashboardCertificate", arn)
