@@ -333,6 +333,30 @@ def _update_ticket(client: ServiceNowClient, payload: dict, ticket: dict, rows: 
 _MAX_NOTE_RESOURCES = 50
 
 
+def _row_has_snow_ticket(row: dict) -> bool:
+    t = (row.get("tickets") or {}).get("servicenow")
+    return bool((isinstance(t, dict) and t.get("ticketId"))
+                or (row.get("ticketPlatform") == "servicenow" and row.get("ticketId")))
+
+
+def _note_added_resources(client: ServiceNowClient, ticket: dict, added: list, total: int) -> None:
+    """Work note listing resources newly attached to an existing record."""
+    if not ticket.get("ticketRef"):
+        return
+    arns = [r.get("entityValue") or r["trackingKey"] for r in added]
+    shown = arns[:_MAX_NOTE_RESOURCES]
+    more = len(arns) - len(shown)
+    note = (f"AWS Health reports {len(arns)} more affected resource(s) for this account:\n"
+            + "\n".join(f"- {a}" for a in shown)
+            + (f"\n…and {more} more" if more else "")
+            + f"\n\nThis record now covers {total} resource(s).")
+    try:
+        client.add_work_note(ticket["ticketRef"], note)
+    except Exception:   # the link is recorded either way; the note is a courtesy
+        logger.warning("snow_added_note_failed — ticket=%s", ticket.get("ticketId"))
+    logger.info("snow_resources_linked — ticket=%s added=%d total=%d", ticket.get("ticketId"), len(arns), total)
+
+
 def _process_event(client: ServiceNowClient, payload: dict, snow_target: dict) -> None:
     """Create or update the ServiceNow record for this event's account.
 
@@ -351,10 +375,17 @@ def _process_event(client: ServiceNowClient, payload: dict, snow_target: dict) -
     existing = _existing_ticket(rows)
 
     if existing:
+        # Resources added since the ticket was created (later events, or a
+        # merged campaign) belong to it too: link them and say so on it.
+        unlinked = [r for r in rows if not _row_has_snow_ticket(r)]
+        if unlinked:
+            _record_ticket(campaign_id, unlinked, existing)
+            _note_added_resources(client, existing, unlinked, len(rows))
         if action == "RESOURCE_UPDATE":
             _update_ticket(client, payload, existing, rows)
         else:
-            logger.info("snow_duplicate_skipped — campaign=%s ticket=%s", campaign_id, existing["ticketId"])
+            logger.info("snow_duplicate_skipped — campaign=%s ticket=%s linked=%d",
+                        campaign_id, existing["ticketId"], len(unlinked))
         return
 
     ticket = _create_ticket(client, payload, snow_target)

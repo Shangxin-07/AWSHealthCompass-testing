@@ -134,3 +134,27 @@ def test_never_creates_rows_for_unknown_accounts(env):
     m._process_event(snow, _payload("600000000009", "CREATE"), TARGET)
     assert len(snow.created) == 1                                        # ticket still raised
     assert _rows(res, "600000000009") == []                              # but no bare rows
+
+
+def _add_rows(res, acct, n, start):
+    for i in range(start, start + n):
+        v = f"arn:aws:rds:us-east-1:{acct}:db:d{i}"
+        res.put_item(Item={"campaignId": CID, "trackingKey": v, "entityValue": v, "accountId": acct,
+                           "healthStatus": "PENDING", "ticketStatus": "none", "ticketId": "", "tickets": {}})
+
+
+@pytest.mark.parametrize("action", ["RESOURCE_UPDATE", "CREATE"])
+def test_resources_added_later_are_linked_to_the_existing_record(env, action):
+    m, res, snow = env
+    m._process_event(snow, _payload(A, "CREATE"), TARGET)
+    _add_rows(res, A, 2, start=3)                      # a later event adds 2 resources
+    m._process_event(snow, _payload(A, action), TARGET)
+    assert len(snow.created) == 1                      # no second record
+    rows = _rows(res, A)
+    assert len(rows) == 5 and {r["ticketId"] for r in rows} == {"CHG0000001"}
+    assert all(r["tickets"]["servicenow"]["ticketRef"] == "change_request/sys1" for r in rows)
+    added = [n for _, n in snow.notes if "more affected resource" in n]
+    assert len(added) == 1 and "d3" in added[0] and "d4" in added[0] and "covers 5" in added[0]
+    # Nothing new next time: no further note.
+    m._process_event(snow, _payload(A, action), TARGET)
+    assert len([n for _, n in snow.notes if "more affected resource" in n]) == 1

@@ -197,10 +197,56 @@ def _extract_platform_targets(item: dict) -> dict:
         platforms["servicenow"] = {
             "assignmentGroupId": snow_group_id.strip(),
             "assignmentGroupName": item.get("snow_assignment_group_name", ""),
-            "recordType": item.get("snow_record_type", "change_request"),
+            "recordType": item.get("snow_record_type") or None,
         }
 
     return platforms
+
+
+_DEFAULT_SNOW_RECORD_TYPE = "change_request"
+
+
+def _complete_platforms(
+    platforms: dict,
+    config_cache: dict,
+    fallback_keys: list,
+    source: str,
+) -> dict:
+    """Fill in what a mapping leaves out, from the next tiers down.
+
+    A mapping may cover only some platforms — e.g. an account mapped to a
+    JIRA project before the deployment switched to ServiceNow. Each platform
+    it lacks is taken from the first of ``fallback_keys`` (service routing,
+    then ROUTING_DEFAULT) that has one, so the event still routes instead of
+    reaching an integration with no target. A ServiceNow target with no
+    record type inherits the default's, then ``change_request``.
+    """
+    out = {k: dict(v) for k, v in platforms.items()}
+    for key in fallback_keys:
+        item = config_cache.get(key)
+        if not isinstance(item, dict):
+            continue
+        for platform, target in _extract_platform_targets(item).items():
+            if platform not in out:
+                logger.warning(
+                    "Routing mapping has no %s target — using %s "
+                    "source=%s", platform, key, source,
+                )
+                out[platform] = dict(target, inheritedFrom=key)
+    snow = out.get("servicenow")
+    if snow is not None and not snow.get("recordType"):
+        default = config_cache.get("ROUTING_DEFAULT")
+        inherited = default.get("snow_record_type") if isinstance(default, dict) else None
+        snow["recordType"] = inherited or _DEFAULT_SNOW_RECORD_TYPE
+    return out
+
+
+def _fallback_keys(service: str, *, skip: Optional[str] = None) -> list:
+    keys = []
+    if isinstance(service, str) and service.strip():
+        keys.append(f"SERVICE_ROUTING#{service.upper()}")
+    keys.append("ROUTING_DEFAULT")
+    return [k for k in keys if k != skip]
 
 
 def _build_routing_result(
@@ -300,7 +346,8 @@ def _resolve_account_routing_targets(
             platforms = _extract_platform_targets(item)
             if platforms:
                 return _build_routing_result(
-                    platforms, "account", key, fallback_used=False,
+                    _complete_platforms(platforms, config_cache, _fallback_keys(service), key),
+                    "account", key, fallback_used=False,
                 )
             # Item exists but no platform fields
             logger.warning(
@@ -318,7 +365,8 @@ def _resolve_account_routing_targets(
             platforms = _extract_platform_targets(service_item)
             if platforms:
                 return _build_routing_result(
-                    platforms, "service", service_key, fallback_used=True,
+                    _complete_platforms(platforms, config_cache, ["ROUTING_DEFAULT"], service_key),
+                    "service", service_key, fallback_used=True,
                 )
 
     # Step 3 — Default fallback
@@ -334,7 +382,8 @@ def _resolve_account_routing_targets(
                     affected_account,
                 )
             return _build_routing_result(
-                platforms, "default", "ROUTING_DEFAULT", fallback_used=True,
+                _complete_platforms(platforms, config_cache, [], "ROUTING_DEFAULT"),
+                "default", "ROUTING_DEFAULT", fallback_used=True,
             )
 
     # Step 4 — Error (no default configured)
@@ -365,6 +414,7 @@ def _resolve_tag_routing(
     account_tags: dict,
     entities: list,
     config_cache: dict,
+    fallback_keys: Optional[list] = None,
 ) -> Optional[dict]:
     """Resolve routing via tag value → TAG_ROUTING# lookup.
 
@@ -389,7 +439,8 @@ def _resolve_tag_routing(
         return None
 
     return _build_routing_result(
-        platforms, "tag", tag_key,
+        _complete_platforms(platforms, config_cache, fallback_keys or ["ROUTING_DEFAULT"], tag_key),
+        "tag", tag_key,
         routing_tag_key=strategy.get("tag_key"),
         routing_tag_value=tag_value,
         fallback_used=False,
@@ -435,8 +486,12 @@ def resolve_routing(
         mode = strategy.get("mode")
         if mode == "tag":
             tag_attempted = True
+            service = detail.get("service", "") if isinstance(detail, dict) else ""
+            account_key = (f"ROUTING#{affected_account}" if isinstance(affected_account, str)
+                           and _ACCOUNT_ID_PATTERN.fullmatch(affected_account) else None)
             tag_result = _resolve_tag_routing(
                 strategy, account_tags, entities, config_cache,
+                fallback_keys=([account_key] if account_key else []) + _fallback_keys(service),
             )
             if tag_result is not None:
                 return _with_account_name(tag_result, affected_account, config_cache)
