@@ -6,6 +6,8 @@ Amazon CloudWatch log groups, Cognito User Pool with RBAC groups.
 
 All resources deploy to the primary region (-c primary_region, default us-east-1). Depends on CompassCore stack.
 """
+import re
+
 import aws_cdk as cdk
 from aws_cdk import (
     Duration,
@@ -912,4 +914,22 @@ class ApiStack(cdk.Stack):
         CfnOutput(self, "ApiUrl", value=self.api.url)
         CfnOutput(self, "ApiKeyId", value=self.api_key.key_id)
         CfnOutput(self, "UserPoolId", value=self.user_pool.user_pool_id)
+
+        # Cognito sign-in domain (prefix form, <prefix>.auth.<region>.amazoncognito.com),
+        # needed for SAML federation: the IdP posts to https://<domain>/saml2/idpresponse.
+        #   -c cognito_domain_prefix=<prefix>   lowercase letters, digits, hyphens
+        # Prefixes are global per region; a taken prefix fails the deploy.
+        prefix = self.node.try_get_context("cognito_domain_prefix")
+        if prefix:
+            if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", prefix) or any(
+                    w in prefix for w in ("aws", "amazon", "cognito")):
+                raise ValueError("cognito_domain_prefix: lowercase letters, digits and hyphens; "
+                                 "may not contain aws, amazon or cognito")
+            domain = self.user_pool.add_domain(
+                "CompassSignInDomain",
+                cognito_domain=cognito.CognitoDomainOptions(domain_prefix=prefix),
+            )
+            CfnOutput(self, "CognitoDomain", value=domain.base_url())
+            CfnOutput(self, "SamlReplyUrl", value=f"{domain.base_url()}/saml2/idpresponse")
+            CfnOutput(self, "SamlEntityId", value=f"urn:amazon:cognito:sp:{self.user_pool.user_pool_id}")
         CfnOutput(self, "UserPoolClientId", value=self.app_client.user_pool_client_id)
