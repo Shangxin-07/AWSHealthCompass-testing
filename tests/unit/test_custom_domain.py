@@ -56,3 +56,18 @@ def test_without_custom_domain_uses_cloudfront_address():
 def test_invalid_custom_domain_context_fails_synth(extra):
     with pytest.raises(subprocess.CalledProcessError):
         _synth({**CTX, **extra})
+
+
+def test_cognito_domain_prefix_creates_sign_in_domain():
+    t, _ = _synth({**CTX, "cognito_domain_prefix": "healthcompass-curtin"})
+    [d] = [r for r in t["CompassApi"]["Resources"].values() if r["Type"] == "AWS::Cognito::UserPoolDomain"]
+    assert d["Properties"]["Domain"] == "healthcompass-curtin"
+    assert "SamlReplyUrl" in t["CompassApi"]["Outputs"]
+    t, _ = _synth(CTX)
+    assert not [r for r in t["CompassApi"]["Resources"].values() if r["Type"] == "AWS::Cognito::UserPoolDomain"]
+
+
+@pytest.mark.parametrize("bad", ["HealthCompass", "my-aws-login", "-x"])
+def test_invalid_cognito_domain_prefix_fails_synth(bad):
+    with pytest.raises(subprocess.CalledProcessError):
+        _synth({**CTX, "cognito_domain_prefix": bad})
