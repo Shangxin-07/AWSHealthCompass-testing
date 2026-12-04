@@ -12,7 +12,8 @@ import { useAuth } from './AuthContext';
 import { APP_NAME } from './branding';
 
 export default function Login() {
-  const { signIn, completeNewPassword } = useAuth();
+  const { signIn, completeNewPassword, sso } = useAuth();
+  const [ssoLoading, setSsoLoading] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -92,14 +93,24 @@ export default function Login() {
       <div style={{ maxWidth: 400, margin: '0 auto' }}>
         <Container header={<Header variant="h2">Sign in to {APP_NAME}</Header>}>
           <SpaceBetween size="m">
+            {sso.error && !error && <Alert type="error" header="Sign-in failed">{sso.error}</Alert>}
             {error && <Alert type="error">{error}</Alert>}
+            {sso.enabled && (
+              <>
+                <Button variant="primary" fullWidth loading={ssoLoading}
+                  onClick={() => { setSsoLoading(true); sso.start().catch(() => setSsoLoading(false)); }}>
+                  {sso.label}
+                </Button>
+                <Box textAlign="center" color="text-body-secondary" fontSize="body-s">or sign in with a Compass password</Box>
+              </>
+            )}
             <FormField label="Email">
-              <Input type="email" value={email} onChange={e => setEmail(e.detail.value)} onKeyDown={handleKeyDown as any} autoFocus />
+              <Input type="email" value={email} onChange={e => setEmail(e.detail.value)} onKeyDown={handleKeyDown as any} autoFocus={!sso.enabled} />
             </FormField>
             <FormField label="Password">
               <Input type="password" value={password} onChange={e => setPassword(e.detail.value)} onKeyDown={handleKeyDown as any} />
             </FormField>
-            <Button variant="primary" fullWidth loading={loading} onClick={handleSignIn}>
+            <Button variant={sso.enabled ? 'normal' : 'primary'} fullWidth loading={loading} onClick={handleSignIn}>
               Sign in
             </Button>
           </SpaceBetween>

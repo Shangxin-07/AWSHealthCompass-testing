@@ -4,8 +4,12 @@ import {
   CognitoUser,
   AuthenticationDetails,
   CognitoUserSession,
+  CognitoIdToken,
+  CognitoAccessToken,
+  CognitoRefreshToken,
 } from 'amazon-cognito-identity-js';
 import { getConfig } from './config';
+import { completeSso, isCallback, logoutUrl, ssoEnabled, startSso } from './sso';
 
 // Lazy singleton — only created after loadConfig() has completed (called from main.tsx)
 let _userPool: CognitoUserPool | null = null;
@@ -20,6 +24,7 @@ function getUserPool(): CognitoUserPool {
 interface User {
   email: string;
   groups: string[];
+  federated: boolean;
 }
 
 interface AuthContextValue {
@@ -31,6 +36,7 @@ interface AuthContextValue {
   completeNewPassword: (cognitoUser: CognitoUser, newPassword: string) => Promise<void>;
   signOut: () => void;
   getToken: () => Promise<string | null>;
+  sso: { enabled: boolean; label: string; start: () => Promise<void>; error: string | null };
 }
 
 const AuthContext = createContext<AuthContextValue>({
@@ -42,6 +48,7 @@ const AuthContext = createContext<AuthContextValue>({
   completeNewPassword: async () => {},
   signOut: () => {},
   getToken: async () => null,
+  sso: { enabled: false, label: '', start: async () => {}, error: null },
 });
 
 export const useAuth = () => useContext(AuthContext);
@@ -50,21 +57,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const refreshTimer = useRef<number | null>(null);
+  const federatedRef = useRef(false);
 
   const extractUser = (session: CognitoUserSession): User => {
     const idToken = session.getIdToken();
     const payload = idToken.decodePayload();
+    federatedRef.current = !!payload['identities'];
     return {
       email: payload['email'] || payload['sub'] || '',
       groups: payload['cognito:groups'] || [],
+      federated: !!payload['identities'],
     };
   };
+  const [ssoError, setSsoError] = useState<string | null>(null);
 
   // signOut clears SDK storage and local state — no sessionStorage needed
   const signOut = useCallback(() => {
     const currentUser = getUserPool().getCurrentUser();
+    const federated = federatedRef.current;
+    federatedRef.current = false;
     if (currentUser) currentUser.signOut(); // Clears SDK localStorage entries
     setUser(null);
+    if (federated && ssoEnabled()) window.location.assign(logoutUrl());
     if (refreshTimer.current) {
       clearTimeout(refreshTimer.current);
       refreshTimer.current = null;
@@ -118,8 +132,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [signOut]);
 
-  // Check for existing session on mount
+  // Check for existing session on mount (or finish an Entra sign-in)
   useEffect(() => {
+    if (isCallback()) {
+      completeSso().then((t) => {
+        const session = new CognitoUserSession({
+          IdToken: new CognitoIdToken({ IdToken: t.idToken }),
+          AccessToken: new CognitoAccessToken({ AccessToken: t.accessToken }),
+          RefreshToken: new CognitoRefreshToken({ RefreshToken: t.refreshToken }),
+        });
+        const username = session.getIdToken().decodePayload()['cognito:username'];
+        // Stores the tokens where the SDK keeps password sessions, so restore,
+        // refresh and sign-out work the same for both.
+        new CognitoUser({ Username: username, Pool: getUserPool() }).setSignInUserSession(session);
+        setUser(extractUser(session));
+        scheduleRefresh(session);
+      }).catch((e: Error) => setSsoError(e.message))
+        .finally(() => {
+          window.history.replaceState(null, '', '/');
+          setIsLoading(false);
+        });
+      return () => { if (refreshTimer.current) clearTimeout(refreshTimer.current); };
+    }
     const currentUser = getUserPool().getCurrentUser();
     if (currentUser) {
       currentUser.getSession((err: Error | null, session: CognitoUserSession | null) => {
@@ -190,7 +224,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const isAdmin = user?.groups?.includes('Admins') ?? false;
 
   return (
-    <AuthContext.Provider value={{ user, isAuthenticated, isAdmin, isLoading, signIn, completeNewPassword, signOut, getToken }}>
+    <AuthContext.Provider value={{ user, isAuthenticated, isAdmin, isLoading, signIn, completeNewPassword, signOut, getToken,
+      sso: { enabled: ssoEnabled(), label: getConfig().ssoLabel || 'Sign in with Entra ID', start: startSso, error: ssoError } }}>
       {children}
     </AuthContext.Provider>
   );

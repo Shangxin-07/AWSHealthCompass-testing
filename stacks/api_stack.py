@@ -51,6 +51,7 @@ class ApiStack(cdk.Stack):
                  dashboard_bucket: s3.Bucket,
                  dashboard_distribution: cloudfront.Distribution,
                  dashboard_url: str = None,
+                 dashboard_hostnames: list = None,
                  event_generator_fn: lambda_.Function = None,
                  servicenow_secret: secretsmanager.Secret = None,
                  **kwargs) -> None:
@@ -583,6 +584,12 @@ class ApiStack(cdk.Stack):
             user_pool_name="compass-itsm-users",
             self_sign_up_enabled=False,
             sign_in_aliases=cognito.SignInAliases(email=True),
+            # Entra role claim, mapped on each SAML sign-in (only when SSO is on;
+            # custom attributes can be added to a pool but never removed).
+            custom_attributes=(
+                {"entra_roles": cognito.StringAttribute(max_len=2048, mutable=True)}
+                if self.node.try_get_context("saml_metadata_url") else None
+            ),
             auto_verify=cognito.AutoVerifiedAttrs(email=True),
             password_policy=cognito.PasswordPolicy(
                 min_length=12,
@@ -615,6 +622,8 @@ class ApiStack(cdk.Stack):
             ),
         )
 
+        sso = self._sso_setup(dashboard_hostnames or [], dashboard_distribution, log_level)
+
         # App Client — SPA flow, no secret
         self.app_client = self.user_pool.add_client(
             "CompassDashboardClient",
@@ -629,7 +638,10 @@ class ApiStack(cdk.Stack):
             access_token_validity=Duration.hours(1),
             refresh_token_validity=Duration.days(30),
             prevent_user_existence_errors=True,
+            **sso["client_kwargs"],
         )
+        if sso["provider"] is not None:
+            self.app_client.node.add_dependency(sso["provider"])
 
         # RBAC Groups
         cognito.CfnUserPoolGroup(self, "AdminsGroup",
@@ -896,6 +908,10 @@ class ApiStack(cdk.Stack):
                 "clientId": self.app_client.user_pool_client_id,
                 "apiUrl": self.api.url,
                 "region": self.region,
+                # Sign in with Entra: shown when ssoProvider is set.
+                "cognitoDomain": sso["base_url"] or "",
+                "ssoProvider": sso["provider_name"] or "",
+                "ssoLabel": sso["label"],
             })],
             destination_bucket=dashboard_bucket,
             cache_control=[s3_deployment.CacheControl.no_cache()],
@@ -915,21 +931,100 @@ class ApiStack(cdk.Stack):
         CfnOutput(self, "ApiKeyId", value=self.api_key.key_id)
         CfnOutput(self, "UserPoolId", value=self.user_pool.user_pool_id)
 
-        # Cognito sign-in domain (prefix form, <prefix>.auth.<region>.amazoncognito.com),
-        # needed for SAML federation: the IdP posts to https://<domain>/saml2/idpresponse.
-        #   -c cognito_domain_prefix=<prefix>   lowercase letters, digits, hyphens
-        # Prefixes are global per region; a taken prefix fails the deploy.
-        prefix = self.node.try_get_context("cognito_domain_prefix")
-        if prefix:
-            if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", prefix) or any(
-                    w in prefix for w in ("aws", "amazon", "cognito")):
-                raise ValueError("cognito_domain_prefix: lowercase letters, digits and hyphens; "
-                                 "may not contain aws, amazon or cognito")
-            domain = self.user_pool.add_domain(
-                "CompassSignInDomain",
-                cognito_domain=cognito.CognitoDomainOptions(domain_prefix=prefix),
-            )
-            CfnOutput(self, "CognitoDomain", value=domain.base_url())
-            CfnOutput(self, "SamlReplyUrl", value=f"{domain.base_url()}/saml2/idpresponse")
-            CfnOutput(self, "SamlEntityId", value=f"urn:amazon:cognito:sp:{self.user_pool.user_pool_id}")
         CfnOutput(self, "UserPoolClientId", value=self.app_client.user_pool_client_id)
+
+    def _sso_setup(self, hostnames, distribution, log_level):
+        """Cognito sign-in domain and, optionally, Entra ID (SAML) sign-in.
+
+        -c cognito_domain_prefix=<prefix>  creates <prefix>.auth.<region>.amazoncognito.com;
+                                           the IdP posts to https://<domain>/saml2/idpresponse
+        -c saml_metadata_url=<url>         Entra App Federation Metadata URL: adds the
+                                           SAML provider, OAuth code flow (PKCE) on the
+                                           dashboard client and role mapping
+        -c saml_provider_name=<name>       default "Entra" (shown in Cognito, usernames
+                                           become <name>_<NameID>)
+        -c sso_label=<text>                button text, default "Sign in with Entra ID"
+
+        Password sign-in keeps working alongside SSO.
+        """
+        out = {"client_kwargs": {}, "provider": None, "provider_name": None,
+               "base_url": None, "label": self.node.try_get_context("sso_label") or "Sign in with Entra ID"}
+        prefix = self.node.try_get_context("cognito_domain_prefix")
+        metadata_url = self.node.try_get_context("saml_metadata_url")
+        if metadata_url and not prefix:
+            raise ValueError("saml_metadata_url needs cognito_domain_prefix")
+        if not prefix:
+            return out
+        if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", prefix) or any(
+                w in prefix for w in ("aws", "amazon", "cognito")):
+            raise ValueError("cognito_domain_prefix: lowercase letters, digits and hyphens; "
+                             "may not contain aws, amazon or cognito")
+        domain = self.user_pool.add_domain(
+            "CompassSignInDomain",
+            cognito_domain=cognito.CognitoDomainOptions(domain_prefix=prefix),
+        )
+        out["base_url"] = domain.base_url()
+        CfnOutput(self, "CognitoDomain", value=domain.base_url())
+        CfnOutput(self, "SamlReplyUrl", value=f"{domain.base_url()}/saml2/idpresponse")
+        CfnOutput(self, "SamlEntityId", value=f"urn:amazon:cognito:sp:{self.user_pool.user_pool_id}")
+        if not metadata_url:
+            return out
+
+        if not re.fullmatch(r"https://[\w.-]+/\S+", metadata_url):
+            raise ValueError("saml_metadata_url must be an https URL")
+        if not hostnames:
+            raise ValueError("saml_metadata_url needs domain_names (the sign-in return addresses)")
+        name = self.node.try_get_context("saml_provider_name") or "Entra"
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}", name):
+            raise ValueError("saml_provider_name: up to 32 letters, digits, _ or -")
+
+        # Entra's default claim names for user.mail, user.displayname and app roles.
+        provider = cognito.UserPoolIdentityProviderSaml(
+            self, "EntraSamlProvider",
+            user_pool=self.user_pool,
+            name=name,
+            metadata=cognito.UserPoolIdentityProviderSamlMetadata.url(metadata_url),
+            attribute_mapping=cognito.AttributeMapping(
+                email=cognito.ProviderAttribute.other(
+                    "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress"),
+                fullname=cognito.ProviderAttribute.other(
+                    "http://schemas.microsoft.com/identity/claims/displayname"),
+                custom={"custom:entra_roles": cognito.ProviderAttribute.other(
+                    "http://schemas.microsoft.com/ws/2008/06/identity/claims/role")},
+            ),
+            idp_signout=False,
+        )
+
+        origins_ = [f"https://{h}" for h in hostnames] + [f"https://{distribution.distribution_domain_name}"]
+        out["client_kwargs"] = {
+            "o_auth": cognito.OAuthSettings(
+                flows=cognito.OAuthFlows(authorization_code_grant=True),
+                scopes=[cognito.OAuthScope.OPENID, cognito.OAuthScope.EMAIL, cognito.OAuthScope.PROFILE],
+                callback_urls=[f"{o}/auth/callback" for o in origins_],
+                logout_urls=[f"{o}/" for o in origins_],
+            ),
+            "supported_identity_providers": [
+                cognito.UserPoolClientIdentityProvider.COGNITO,
+                cognito.UserPoolClientIdentityProvider.custom(name),
+            ],
+        }
+        out["provider"], out["provider_name"] = provider, name
+
+        pre_token_fn = lambda_.Function(
+            self, "PreTokenGeneration",
+            function_name="compass-pre-token-generation",
+            runtime=lambda_.Runtime.PYTHON_3_12,
+            handler="handler.lambda_handler",
+            code=lambda_.Code.from_asset("lambdas/pre_token"),
+            timeout=Duration.seconds(5),
+            memory_size=128,
+            log_group=logs.LogGroup(
+                self, "PreTokenGenerationLogs",
+                log_group_name="/aws/lambda/compass-pre-token-generation",
+                retention=logs.RetentionDays.ONE_MONTH,
+                removal_policy=RemovalPolicy.DESTROY,
+            ),
+            environment={"LOG_LEVEL": log_level},
+        )
+        self.user_pool.add_trigger(cognito.UserPoolOperation.PRE_TOKEN_GENERATION, pre_token_fn)
+        return out
