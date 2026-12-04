@@ -3,6 +3,10 @@ export interface AppConfig {
   clientId: string;
   apiUrl: string;
   region: string;
+  /** Entra ID sign-in (optional): Cognito hosted domain and SAML provider name. */
+  cognitoDomain?: string;
+  ssoProvider?: string;
+  ssoLabel?: string;
 }
 
 let _config: AppConfig | null = null;

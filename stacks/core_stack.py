@@ -505,6 +505,7 @@ class CoreStack(cdk.Stack):
         )
 
         domain_names, certificate = self._custom_domain()
+        self.dashboard_hostnames = domain_names
 
         self.dashboard_distribution = cloudfront.Distribution(
             self, "DashboardDistribution",

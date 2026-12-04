@@ -117,6 +117,7 @@ ApiStack(app, "CompassApi",
     dashboard_bucket=core.dashboard_bucket,
     dashboard_distribution=core.dashboard_distribution,
     dashboard_url=core.dashboard_url,
+    dashboard_hostnames=core.dashboard_hostnames,
     event_generator_fn=test_tools.generator_fn if test_tools else None,
     servicenow_secret=servicenow.servicenow_secret if servicenow else None,
 )
