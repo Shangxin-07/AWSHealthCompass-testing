@@ -251,17 +251,28 @@ def _account_rows(campaign_id: str, account_id: str) -> list:
         kw["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
 
 
-def _existing_ticket(rows: list) -> Optional[dict]:
-    """The account's ServiceNow ticket, if one was already created."""
-    for r in rows:
-        t = (r.get("tickets") or {}).get("servicenow")
-        if isinstance(t, dict) and t.get("ticketId"):
-            return {"ticketId": t["ticketId"], "ticketRef": t.get("ticketRef") or r.get("ticketRef", ""),
-                    "ticketUrl": t.get("ticketUrl", "")}
-        if r.get("ticketPlatform") == "servicenow" and r.get("ticketId"):
-            return {"ticketId": r["ticketId"], "ticketRef": r.get("ticketRef", ""),
-                    "ticketUrl": r.get("ticketUrl", "")}
+def _row_ticket(r: dict) -> Optional[dict]:
+    t = (r.get("tickets") or {}).get("servicenow")
+    if isinstance(t, dict) and t.get("ticketId"):
+        return {"ticketId": t["ticketId"], "ticketRef": t.get("ticketRef") or r.get("ticketRef", ""),
+                "ticketUrl": t.get("ticketUrl", ""), "at": t.get("ticketUpdatedAt", "")}
+    if r.get("ticketPlatform") == "servicenow" and r.get("ticketId"):
+        return {"ticketId": r["ticketId"], "ticketRef": r.get("ticketRef", ""),
+                "ticketUrl": r.get("ticketUrl", ""), "at": r.get("ticketUpdatedAt", "")}
     return None
+
+
+def _existing_ticket(rows: list) -> Optional[dict]:
+    """The account's current ServiceNow ticket, if one was already created.
+
+    After a follow-up record, resolved rows still point at the old (closed)
+    record; the current one is the newest ticket on a still-pending row.
+    """
+    found = [(r.get("healthStatus") != "RESOLVED", t["at"], t) for r in rows if (t := _row_ticket(r))]
+    if not found:
+        return None
+    t = max(found, key=lambda x: (x[0], x[1]))[2]
+    return {k: t[k] for k in ("ticketId", "ticketRef", "ticketUrl")}
 
 
 def _record_ticket(campaign_id: str, rows: list, ticket: dict) -> int:
@@ -357,6 +368,54 @@ def _note_added_resources(client: ServiceNowClient, ticket: dict, added: list, t
     logger.info("snow_resources_linked — ticket=%s added=%d total=%d", ticket.get("ticketId"), len(arns), total)
 
 
+def _record_state(client: ServiceNowClient, ticket: dict) -> Optional[dict]:
+    """The record's state in ServiceNow, or None if it can't be read (treated as open)."""
+    if not ticket.get("ticketRef"):
+        return None
+    try:
+        return client.get_record_state(ticket["ticketRef"])
+    except Exception as exc:
+        logger.warning("snow_state_unknown — ticket=%s error=%s", ticket.get("ticketId"), type(exc).__name__)
+        return None
+
+
+def _handle_closed_record(client, payload, snow_target, campaign_id, rows, closed, state) -> None:
+    """The account's record was resolved/closed/cancelled in ServiceNow.
+
+    If AWS Health still lists resources as pending (including any added since),
+    raise a follow-up record for just those, cross-referenced both ways. Resolved
+    resources stay on the old record. Nothing pending: leave the record alone.
+    """
+    pending = [r for r in rows if r.get("healthStatus") != "RESOLVED"]
+    if not pending:
+        logger.info("snow_closed_record_left — ticket=%s state=%s (nothing pending)",
+                    closed["ticketId"], state["stateLabel"])
+        return
+    followup_payload = dict(payload)
+    followup_payload["resources"] = [
+        {"entityValue": r.get("entityValue") or r["trackingKey"], "status": r.get("healthStatus", ""),
+         "lastUpdatedTime": r.get("lastUpdatedTime", "")}
+        for r in pending if not str(r["trackingKey"]).startswith("ACCOUNT#")]
+    ticket = _create_ticket(client, followup_payload, snow_target)
+    if not ticket:
+        return
+    _record_ticket(campaign_id, pending, ticket)
+    label = (state["stateLabel"] or "closed").lower()
+    notes = [
+        (ticket, f"Follows {closed['ticketId']}, which was {label} in ServiceNow while AWS Health still "
+                 f"listed {len(pending)} resource(s) as pending. This record covers those resources."),
+        (closed, f"AWS Health still lists {len(pending)} resource(s) for this account as pending. "
+                 f"Compass raised {ticket['ticketId']} for them."),
+    ]
+    for t, note in notes:
+        try:
+            client.add_work_note(t["ticketRef"], note)
+        except Exception:   # e.g. closed records locked against edits; the link is recorded either way
+            logger.warning("snow_followup_note_failed — ticket=%s", t.get("ticketId"))
+    logger.info("snow_followup_created — ticket=%s follows=%s state=%s pending=%d",
+                ticket["ticketId"], closed["ticketId"], state["stateLabel"], len(pending))
+
+
 def _process_event(client: ServiceNowClient, payload: dict, snow_target: dict) -> None:
     """Create or update the ServiceNow record for this event's account.
 
@@ -375,6 +434,10 @@ def _process_event(client: ServiceNowClient, payload: dict, snow_target: dict) -
     existing = _existing_ticket(rows)
 
     if existing:
+        state = _record_state(client, existing)
+        if state and state["closed"]:
+            _handle_closed_record(client, payload, snow_target, campaign_id, rows, existing, state)
+            return
         # Resources added since the ticket was created (later events, or a
         # merged campaign) belong to it too: link them and say so on it.
         unlinked = [r for r in rows if not _row_has_snow_ticket(r)]

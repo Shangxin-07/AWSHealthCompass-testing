@@ -31,6 +31,13 @@ class FakeSnow:
     def add_work_note(self, ref, note):
         self.notes.append((ref, note))
 
+    closed_refs = ()   # refs ServiceNow reports as closed
+
+    def get_record_state(self, ref):
+        if ref in self.closed_refs:
+            return {"number": "", "state": "6", "stateLabel": "Resolved", "closed": True}
+        return {"number": "", "state": "1", "stateLabel": "New", "closed": False}
+
 
 @pytest.fixture()
 def env(monkeypatch):
@@ -158,3 +165,57 @@ def test_resources_added_later_are_linked_to_the_existing_record(env, action):
     # Nothing new next time: no further note.
     m._process_event(snow, _payload(A, action), TARGET)
     assert len([n for _, n in snow.notes if "more affected resource" in n]) == 1
+
+
+
+def _set_health(res, acct, i, status):
+    v = f"arn:aws:rds:us-east-1:{acct}:db:d{i}"
+    res.update_item(Key={"campaignId": CID, "trackingKey": v}, UpdateExpression="SET healthStatus = :s",
+                    ExpressionAttributeValues={":s": status})
+
+
+@pytest.mark.parametrize("action", ["RESOURCE_UPDATE", "CREATE"])
+def test_closed_record_with_pending_resources_gets_a_followup(env, action):
+    m, res, snow = env
+    m._process_event(snow, _payload(A, "CREATE"), TARGET)            # CHG0000001 for d0-d2
+    _set_health(res, A, 0, "RESOLVED")
+    _add_rows(res, A, 1, start=3)                                    # d3 added later
+    snow.closed_refs = {"change_request/sys1"}                       # someone resolved it in ServiceNow
+    m._process_event(snow, _payload(A, action), TARGET)
+
+    assert len(snow.created) == 2
+    new = snow.created[1]
+    listed = [r["entityValue"] for r in new.description_content.resources]
+    assert sorted(a.rsplit(":", 1)[1] for a in listed) == ["d1", "d2", "d3"]     # pending only
+    by = {r["trackingKey"].rsplit(":", 1)[1]: r["ticketId"] for r in _rows(res, A)}
+    assert by == {"d0": "CHG0000001", "d1": "CHG0000002", "d2": "CHG0000002", "d3": "CHG0000002"}
+    notes = dict(snow.notes)
+    assert "Follows CHG0000001, which was resolved" in notes["change_request/sys2"]
+    assert "raised CHG0000002" in notes["change_request/sys1"]
+    assert not [u for u in snow.updates if u[0] == "change_request/sys1"]        # closed record not edited
+
+    # Next event: the follow-up (open) is the current record, no third one.
+    m._process_event(snow, _payload(A, "RESOURCE_UPDATE"), TARGET)
+    assert len(snow.created) == 2
+    assert snow.updates[-1][0] == "change_request/sys2"
+
+
+def test_closed_record_with_nothing_pending_is_left_alone(env):
+    m, res, snow = env
+    m._process_event(snow, _payload(A, "CREATE"), TARGET)
+    for i in range(3):
+        _set_health(res, A, i, "RESOLVED")
+    snow.closed_refs = {"change_request/sys1"}
+    m._process_event(snow, _payload(A, "RESOURCE_UPDATE", newly=[f"arn:aws:rds:us-east-1:{A}:db:d2"]), TARGET)
+    assert len(snow.created) == 1 and not snow.updates and not snow.notes
+
+
+def test_unreadable_state_keeps_updating_the_record(env):
+    m, res, snow = env
+    m._process_event(snow, _payload(A, "CREATE"), TARGET)
+
+    def boom(ref):
+        raise RuntimeError("403")
+    snow.get_record_state = boom
+    m._process_event(snow, _payload(A, "RESOURCE_UPDATE"), TARGET)
+    assert len(snow.created) == 1 and snow.updates[-1][0] == "change_request/sys1"
