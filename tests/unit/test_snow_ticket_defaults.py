@@ -151,3 +151,26 @@ def test_routes_registered():
     for r in ('("GET", "/api/config/servicenow/ticket-defaults")', '("POST", "/api/config/servicenow/ticket-defaults")',
               '("GET", "/api/config/servicenow/lookup")'):
         assert r in src
+
+
+@pytest.mark.parametrize("table,state,active,closed", [
+    ("incident", "6", "true", True),        # Resolved stays active
+    ("incident", "2", "true", False),
+    ("change_request", "4", "false", True), # Canceled
+    ("change_request", "-5", "true", False),
+    ("sc_task", "3", "false", True),        # unknown table: active flag decides
+])
+def test_get_record_state_closed(table, state, active, closed):
+    from resolve_core.servicenow_client import ServiceNowClient
+    c = ServiceNowClient.__new__(ServiceNowClient)
+    c._record_type = "incident"
+    seen = {}
+    def req(method, path, body):
+        seen["path"] = path
+        return {"result": {"number": {"value": "X1", "display_value": "X1"},
+                           "state": {"value": state, "display_value": "Lbl"},
+                           "active": {"value": active, "display_value": active}}}
+    c._request_with_retry = req
+    out = c.get_record_state(f"{table}/abc")
+    assert out["closed"] is closed and out["stateLabel"] == "Lbl" and out["number"] == "X1"
+    assert seen["path"].startswith(f"/api/now/table/{table}/abc?")

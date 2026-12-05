@@ -523,6 +523,28 @@ class ServiceNowClient(ITSMClient):
         return [{"sysId": r.get("sys_id", ""), "name": r.get("name", ""), "detail": r.get("user_name", "")}
                 for r in resp.get("result", []) if isinstance(r, dict) and r.get("sys_id")]
 
+    # Record states that count as finished. Incidents stay active=true while
+    # Resolved, so the active flag alone isn't enough.
+    _CLOSED_STATES = {"incident": {"6", "7", "8"}, "change_request": {"3", "4"}}
+
+    def get_record_state(self, ticket_id: str) -> dict:
+        """{number, state, stateLabel, closed} for a record ("table/sys_id")."""
+        table, sys_id = self._parse_ticket_ref(ticket_id)
+        resp = self._request_with_retry(
+            "GET", f"/api/now/table/{table}/{quote(sys_id)}"
+                   "?sysparm_fields=number,state,active&sysparm_display_value=all", body=None)
+        rec = resp.get("result") or {}
+
+        def val(f):
+            v = rec.get(f)
+            return (v.get("value"), v.get("display_value")) if isinstance(v, dict) else (v, v)
+        state, label = val("state")
+        active, _ = val("active")
+        number, _ = val("number")
+        closed = str(active).lower() == "false" or str(state) in self._CLOSED_STATES.get(table, set())
+        return {"number": number or "", "state": str(state or ""), "stateLabel": label or "",
+                "closed": closed}
+
     def _parse_ticket_ref(self, ticket_id: str) -> tuple:
         """Parse 'table/sys_id' format. Falls back to incident."""
         if "/" in ticket_id:
