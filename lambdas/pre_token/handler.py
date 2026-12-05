@@ -8,7 +8,9 @@ removed in Entra is gone from Compass at the next refresh (within an hour).
     Compass.Viewer -> Viewers
 
 A federated user with neither role is refused (Entra "assignment required"
-should stop them first). Password (native Cognito) users are left untouched:
+should stop them first), and so is one whose token carries no email/UPN:
+Compass identifies people by it (dashboard header, API audit fields), and
+without it the account would show up as an opaque Cognito ID. Password (native Cognito) users are left untouched:
 their groups come from Cognito group membership as before.
 """
 import json
@@ -40,17 +42,25 @@ def _is_federated(attrs: dict) -> bool:
     return bool(attrs.get("identities"))
 
 
+def _provider(attrs: dict) -> str:
+    try:
+        return json.loads(attrs["identities"])[0].get("providerName", "")
+    except (ValueError, KeyError, IndexError, TypeError):
+        return ""
+
+
 def lambda_handler(event, _context):
     attrs = event.get("request", {}).get("userAttributes", {}) or {}
     if not _is_federated(attrs):
         return event
+    if "@" not in (attrs.get("email") or ""):
+        logger.warning("Federated sign-in refused: no email/UPN claim user=%s provider=%s",
+                       event.get("userName"), _provider(attrs))
+        raise Exception("Your Entra ID sign-in didn't include an email address or UPN. "
+                        "Ask the identity team to check the Compass app's claims.")
     roles = parse_roles(attrs.get(ROLE_ATTR))
     groups = groups_for(roles)
-    provider = ""
-    try:
-        provider = json.loads(attrs["identities"])[0].get("providerName", "")
-    except (ValueError, KeyError, IndexError, TypeError):
-        pass
+    provider = _provider(attrs)
     if not groups:
         logger.warning("Federated sign-in refused: no Compass role user=%s provider=%s roles=%s",
                        event.get("userName"), provider, roles)
