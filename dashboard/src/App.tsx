@@ -5,7 +5,7 @@ import TopNavigation from '@cloudscape-design/components/top-navigation';
 import Flashbar from '@cloudscape-design/components/flashbar';
 import Spinner from '@cloudscape-design/components/spinner';
 import Box from '@cloudscape-design/components/box';
-import { AuthProvider, useAuth } from './AuthContext';
+import { AuthProvider, useAuth, userLabel } from './AuthContext';
 import { PlatformProvider } from './PlatformContext';
 import { resolvePlatformContext } from './platformResolver';
 import { apiFetch, isConfigured, setSignOutCallback, setTokenProvider } from './api';
@@ -78,7 +78,7 @@ function AuthenticatedApp() {
         identity={{ href: '#', title: `${APP_NAME} + ITSM` }}
         utilities={[
           ...(isAdmin ? [{ type: 'button' as const, text: syncing ? 'Syncing...' : 'Sync', onClick: syncAll }] : []),
-          { type: 'button' as const, text: `${user?.email || ''} (${roleBadge})`, onClick: () => {} },
+          { type: 'button' as const, text: `${userLabel(user)} (${roleBadge})`, title: user?.email || '', onClick: () => {} },
           { type: 'button' as const, text: 'Sign out', onClick: signOut },
         ]}
       />
