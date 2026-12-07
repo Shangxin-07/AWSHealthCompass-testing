@@ -23,6 +23,8 @@ function getUserPool(): CognitoUserPool {
 
 interface User {
   email: string;
+  /** Display name from Entra (SAML displayname claim); empty for password users. */
+  name: string;
   groups: string[];
   federated: boolean;
 }
@@ -53,6 +55,11 @@ const AuthContext = createContext<AuthContextValue>({
 
 export const useAuth = () => useContext(AuthContext);
 
+/** What the header shows for a user: display name when known, else email/UPN. */
+export function userLabel(user: { email: string; name?: string } | null): string {
+  return user?.name || user?.email || '';
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -65,6 +72,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     federatedRef.current = !!payload['identities'];
     return {
       email: payload['email'] || payload['sub'] || '',
+      name: String(payload['name'] || '').trim(),
       groups: payload['cognito:groups'] || [],
       federated: !!payload['identities'],
     };
