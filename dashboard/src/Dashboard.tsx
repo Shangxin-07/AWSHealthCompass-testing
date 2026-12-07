@@ -11,6 +11,8 @@ import Container from '@cloudscape-design/components/container';
 import Tabs from '@cloudscape-design/components/tabs';
 import Badge from '@cloudscape-design/components/badge';
 import Button from '@cloudscape-design/components/button';
+import Select from '@cloudscape-design/components/select';
+import { PAGE_SIZES, loadPageSize, savePageSize } from './pageSize';
 import SystemStatus from './SystemStatus';
 import { accountLabel, TicketLink, ticketsSummary } from './uiHelpers';
 import ProgressBar from '@cloudscape-design/components/progress-bar';
@@ -64,7 +66,8 @@ export default function Dashboard({ campaigns, config, onRefresh, notify, onNavi
     thresholdExceeded: false,
     threshold: 10,
   });
-  const PAGE_SIZE = 10;
+  const PAGE_SIZE_KEY = 'compass.healthEvents.pageSize';
+  const [pageSize, setPageSize] = useState(() => loadPageSize(PAGE_SIZE_KEY));
 
   useEffect(() => {
     // Read the sync-backed TICKET count (O(1) ConfigTable
@@ -158,7 +161,7 @@ export default function Dashboard({ campaigns, config, onRefresh, notify, onNavi
     const q = filter.toLowerCase();
     return !q || c.title?.toLowerCase().includes(q) || c.service?.toLowerCase().includes(q) || c.eventTypeCode?.toLowerCase().includes(q);
   });
-  const paged = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const paged = filtered.slice((page - 1) * pageSize, page * pageSize);
 
   const loadDetail = async (c: Campaign) => {
     setSelected(c);
@@ -282,8 +285,21 @@ export default function Dashboard({ campaigns, config, onRefresh, notify, onNavi
         onSelectionChange={({ detail: d }) => d.selectedItems[0] && loadDetail(d.selectedItems[0])}
         selectionType="single"
         selectedItems={selected ? [selected] : []}
-        filter={<TextFilter filteringText={filter} onChange={({ detail: d }) => { setFilter(d.filteringText); setPage(1); }} />}
-        pagination={<Pagination currentPageIndex={page} pagesCount={Math.ceil(filtered.length / PAGE_SIZE)} onChange={({ detail: d }) => setPage(d.currentPageIndex)} />}
+        filter={
+          <SpaceBetween direction="horizontal" size="xs" alignItems="center">
+            <TextFilter filteringText={filter} onChange={({ detail: d }) => { setFilter(d.filteringText); setPage(1); }} />
+            <Select
+              ariaLabel="Events per page"
+              selectedOption={{ value: String(pageSize), label: `${pageSize} per page` }}
+              options={PAGE_SIZES.map(n => ({ value: String(n), label: `${n} per page` }))}
+              onChange={({ detail: d }) => {
+                const n = Number(d.selectedOption.value);
+                setPageSize(n); savePageSize(PAGE_SIZE_KEY, n); setPage(1);
+              }}
+            />
+          </SpaceBetween>
+        }
+        pagination={<Pagination currentPageIndex={page} pagesCount={Math.ceil(filtered.length / pageSize)} onChange={({ detail: d }) => setPage(d.currentPageIndex)} />}
         columnDefinitions={[
           { id: 'title', header: 'Event', cell: c => <>{formatTitle(c)} {c.ticketedResources > 0 && <Badge color="blue">Campaign</Badge>}</>, sortingField: 'title' },
           { id: 'service', header: 'Service', cell: c => c.service, sortingField: 'service' },
