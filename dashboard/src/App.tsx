@@ -97,7 +97,7 @@ function AuthenticatedApp() {
               { type: 'section', text: APP_NAME, items: [
                 { type: 'link', text: `Campaigns (${activeCampaigns.length})`, href: '#/campaigns' },
                 { type: 'link', text: 'Alert Approvals', href: '#/alert-approvals' },
-                { type: 'link', text: 'Routing Health', href: '#/routing-health' },
+                { type: 'link', text: 'Ticket Delivery', href: '#/routing-health' },
               ]},
               { type: 'section', text: 'Settings', items: [
                 { type: 'link', text: 'Configuration', href: '#/configuration' },
