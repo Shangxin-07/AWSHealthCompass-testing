@@ -210,7 +210,41 @@ def handle_test_route(event, context):
         "resolvedVia": resolved_via,
         "fallbackChain": fallback_chain,
         "suggestion": suggestion,
+        **_platform_routing(table, account_id, service, resource_tags, account_tags),
     })
+
+
+def _platform_routing(table, account_id, service, resource_tags, account_tags) -> dict:
+    """Per-platform targets exactly as the Processor would resolve them.
+
+    The fallbackChain above is the legacy Jira-only trace; this runs the real
+    resolve_routing() over just the config items it can read, so ServiceNow
+    groups, record types and per-platform fallbacks show up in the dry run.
+    """
+    try:
+        from resolve_core.config_schema import resolve_platforms
+        from resolve_core.routing import resolve_routing
+        keys = {"ROUTING_STRATEGY", "ROUTING_DEFAULT", f"ROUTING#{account_id}",
+                f"SERVICE_ROUTING#{service.upper()}"}
+        keys |= {f"TAG_ROUTING#{v}" for v in list(resource_tags.values()) + list(account_tags.values())
+                 if isinstance(v, str) and v}
+        cache = {k: item for k in keys if (item := _get_item(table, k))}
+        detail = {"affectedAccount": account_id, "service": service.upper()}
+        entities = [{"entityValue": "test", "resourceTags": resource_tags}]
+        result = resolve_routing(detail, {"account": account_id}, account_tags, entities, cache)
+        platforms = dict(result.get("platforms") or {})
+        snow = platforms.get("servicenow")
+        if isinstance(snow, dict) and snow.get("assignmentGroupId"):
+            for item in cache.values():
+                if (item.get("snow_assignment_group_id") == snow["assignmentGroupId"]
+                        and item.get("snow_assignment_group_name")):
+                    platforms["servicenow"] = {**snow, "assignmentGroupName": item["snow_assignment_group_name"]}
+                    break
+        return {"enabledPlatforms": resolve_platforms(table), "platforms": platforms,
+                "accountName": result.get("accountName", ""), "resolvedBy": result.get("resolvedBy", "")}
+    except Exception:   # the dry run still returns the legacy trace
+        logger.exception("Platform routing simulation failed")
+        return {}
 
 
 def _get_item(table, pk: str) -> dict | None:

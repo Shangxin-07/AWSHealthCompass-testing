@@ -9,11 +9,13 @@ import Button from '@cloudscape-design/components/button';
 import AttributeEditor from '@cloudscape-design/components/attribute-editor';
 import RadioGroup from '@cloudscape-design/components/radio-group';
 import Alert from '@cloudscape-design/components/alert';
-import Spinner from '@cloudscape-design/components/spinner';
 import StatusIndicator from '@cloudscape-design/components/status-indicator';
 import { apiFetch } from './api';
 import ResourceLifecycleTab from './ResourceLifecycleTab';
 import Autosuggest from '@cloudscape-design/components/autosuggest';
+import Select from '@cloudscape-design/components/select';
+import ExpandableSection from '@cloudscape-design/components/expandable-section';
+import Box from '@cloudscape-design/components/box';
 
 interface TestAccount { accountId: string; name: string; registered: boolean; jiraProject: string; }
 
@@ -26,49 +28,95 @@ function useTestAccounts(): TestAccount[] {
   return accounts;
 }
 
-function RouteTestTab() {
-  const [service, setService] = useState('EKS');
+type Tag = { key: string; value: string };
+
+/** Services the event generator builds realistic resource ARNs for. */
+export const TEST_SERVICES = ['EC2', 'RDS', 'EKS', 'LAMBDA', 'ELASTICACHE', 'S3'];
+
+export const defaultEventType = (service: string) => `AWS_${service}_PLANNED_LIFECYCLE_EVENT`;
+
+const PLATFORM_NAMES: Record<string, string> = { jira: 'Jira', servicenow: 'ServiceNow' };
+const RECORD_TYPES: Record<string, string> = { incident: 'incident', change_request: 'change request' };
+const SOURCE_NAMES: Record<string, string> = {
+  ROUTING_DEFAULT: 'default routing', account: 'account mapping', tag: 'tag mapping',
+  default: 'default routing', service: 'service routing',
+};
+
+function sourceName(key?: string): string {
+  if (!key) return '';
+  if (SOURCE_NAMES[key]) return SOURCE_NAMES[key];
+  if (key.startsWith('ROUTING#')) return 'account mapping';
+  if (key.startsWith('SERVICE_ROUTING#')) return 'service routing';
+  if (key.startsWith('TAG_ROUTING#')) return 'tag mapping';
+  return key;
+}
+
+/** One line per enabled platform: where a ticket for this test would go. */
+export function describeTargets(result: any): { platform: string; text: string; ok: boolean }[] {
+  const enabled: string[] = result?.enabledPlatforms?.length ? result.enabledPlatforms : Object.keys(result?.platforms || {});
+  return enabled.map(p => {
+    const t = result?.platforms?.[p];
+    const name = PLATFORM_NAMES[p] || p;
+    if (!t) return { platform: name, ok: false, text: 'no routing target configured, so no ticket would be created' };
+    const via = sourceName(t.inheritedFrom || result.resolvedBy);
+    if (p === 'servicenow') {
+      const group = t.assignmentGroupName || `assignment group ${t.assignmentGroupId}`;
+      return { platform: name, ok: true, text: `${RECORD_TYPES[t.recordType] || t.recordType || 'record'} for ${group}${via ? ` (from ${via})` : ''}` };
+    }
+    return { platform: name, ok: true, text: `${t.issueType || 'issue'} in project ${t.project}${via ? ` (from ${via})` : ''}` };
+  });
+}
+
+function TagEditor({ items, onChange, empty, keyHint, valueHint }:
+  { items: Tag[]; onChange: (t: Tag[]) => void; empty: string; keyHint: string; valueHint: string }) {
+  const set = (idx: number, patch: Partial<Tag>) => onChange(items.map((t, i) => (i === idx ? { ...t, ...patch } : t)));
+  return (
+    <AttributeEditor
+      items={items}
+      onAddButtonClick={() => onChange([...items, { key: '', value: '' }])}
+      onRemoveButtonClick={({ detail: { itemIndex } }) => onChange(items.filter((_, i) => i !== itemIndex))}
+      addButtonText="Add tag"
+      removeButtonText="Remove"
+      empty={empty}
+      definition={[
+        { label: 'Key', control: (item, idx) => <Input value={item.key} onChange={({ detail }) => set(idx, { key: detail.value })} placeholder={keyHint} /> },
+        { label: 'Value', control: (item, idx) => <Input value={item.value} onChange={({ detail }) => set(idx, { value: detail.value })} placeholder={valueHint} /> },
+      ]}
+    />
+  );
+}
+
+const asObject = (tags: Tag[]) => Object.fromEntries(tags.filter(t => t.key).map(t => [t.key, t.value]));
+
+export function GenerateTestTab() {
+  const [service, setService] = useState('EC2');
   const [accountId, setAccountId] = useState('');
   const testAccounts = useTestAccounts();
   useEffect(() => {
     if (!accountId && testAccounts.length) setAccountId(testAccounts[0].accountId);
   }, [testAccounts]);
-  const [resourceTags, setResourceTags] = useState<{key:string,value:string}[]>([]);
-  const [accountTags, setAccountTags] = useState<{key:string,value:string}[]>([]);
+  const [resourceTags, setResourceTags] = useState<Tag[]>([]);
+  const [accountTags, setAccountTags] = useState<Tag[]>([]);
   const [eventTypeCode, setEventTypeCode] = useState('');
-  const [traceResult, setTraceResult] = useState<any>(null);
-  const [pipelineResult, setPipelineResult] = useState<any>(null);
+  const [mode, setMode] = useState<'dry' | 'pipeline'>('dry');
+  const [result, setResult] = useState<{ mode: 'dry' | 'pipeline'; data: any } | null>(null);
   const [loading, setLoading] = useState(false);
 
-  const buildPayload = () => {
-    const tagsObj = Object.fromEntries(resourceTags.filter(t => t.key).map(t => [t.key, t.value]));
-    const accTagsObj = Object.fromEntries(accountTags.filter(t => t.key).map(t => [t.key, t.value]));
-    return { service, accountId, resourceTags: tagsObj, accountTags: accTagsObj, eventTypeCode };
-  };
+  const accountName = testAccounts.find(a => a.accountId === accountId)?.name;
+  const accountValid = /^\d{12}$/.test(accountId);
 
-  const dryRun = async () => {
+  const run = async () => {
     setLoading(true);
-    setTraceResult(null);
-    setPipelineResult(null);
+    setResult(null);
+    const payload = { service, accountId, resourceTags: asObject(resourceTags), accountTags: asObject(accountTags),
+      eventTypeCode: eventTypeCode.trim() || defaultEventType(service) };
     try {
-      const result = await apiFetch('/test/route', { method: 'POST', body: JSON.stringify(buildPayload()) });
-      setTraceResult(result);
+      const data = mode === 'dry'
+        ? await apiFetch('/test/route', { method: 'POST', body: JSON.stringify(payload) })
+        : await apiFetch('/generate-events', { method: 'POST', body: JSON.stringify({ singleEvent: payload }) });
+      setResult({ mode, data });
     } catch (e: any) {
-      setTraceResult({ error: e.message });
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const fullPipeline = async () => {
-    setLoading(true);
-    setTraceResult(null);
-    setPipelineResult(null);
-    try {
-      const result = await apiFetch('/generate-events', { method: 'POST', body: JSON.stringify({ singleEvent: buildPayload() }) });
-      setPipelineResult(result);
-    } catch (e: any) {
-      setPipelineResult({ error: e.message });
+      setResult({ mode, data: { error: e.message } });
     } finally {
       setLoading(false);
     }
@@ -76,90 +124,76 @@ function RouteTestTab() {
 
   return (
     <SpaceBetween size="l">
-      <Container header={<Header variant="h2">Route Test</Header>}>
+      <Container header={<Header variant="h2" description="Send a synthetic AWS Health event for a test account and see where its ticket goes.">Generate Test</Header>}>
         <SpaceBetween size="m">
-          <Alert type="info">Test routing resolution without creating tickets (Dry Run) or send a full synthetic event through the pipeline.</Alert>
           <FormField label="Service">
-            <Input value={service} onChange={({ detail }) => setService(detail.value)} placeholder="EKS" />
+            <Select
+              selectedOption={{ value: service, label: service }}
+              options={TEST_SERVICES.map(v => ({ value: v, label: v }))}
+              onChange={({ detail }) => setService(detail.selectedOption.value!)}
+            />
           </FormField>
-          <FormField label="Account ID" description="Pick a named test account, or type any 12-digit account ID.">
+          <FormField label="Account" description="Search by name or number, or type any 12-digit account ID."
+            constraintText={accountName ? `${accountName} (${accountId})` : undefined}
+            errorText={accountId && !accountValid ? 'Account IDs are 12 digits.' : undefined}>
             <Autosuggest
               value={accountId}
               onChange={({ detail }) => setAccountId(detail.value)}
-              options={testAccounts.map(a => ({ value: a.accountId, label: a.accountId, description: a.name }))}
-              placeholder="600000000001"
+              options={testAccounts.map(a => ({ value: a.accountId, label: `${a.name} (${a.accountId})`, filteringTags: [a.name] }))}
+              filteringType="auto"
+              placeholder="Search accounts"
               enteredTextLabel={v => `Use "${v}"`}
               empty="No test accounts"
             />
           </FormField>
-          <FormField label="Event Type Code">
-            <Input value={eventTypeCode} onChange={({ detail }) => setEventTypeCode(detail.value)} placeholder="AWS_EKS_PLANNED_LIFECYCLE_EVENT" />
-          </FormField>
-          <FormField label="Resource Tags">
-            <AttributeEditor
-              items={resourceTags}
-              onAddButtonClick={() => setResourceTags([...resourceTags, { key: '', value: '' }])}
-              onRemoveButtonClick={({ detail: { itemIndex } }) => setResourceTags(resourceTags.filter((_, i) => i !== itemIndex))}
-              addButtonText="Add tag"
-              removeButtonText="Remove"
-              empty="No resource tags"
-              definition={[
-                { label: 'Key', control: (item, idx) => <Input value={item.key} onChange={({ detail }) => { const t = [...resourceTags]; t[idx] = { ...t[idx], key: detail.value }; setResourceTags(t); }} placeholder="Team" /> },
-                { label: 'Value', control: (item, idx) => <Input value={item.value} onChange={({ detail }) => { const t = [...resourceTags]; t[idx] = { ...t[idx], value: detail.value }; setResourceTags(t); }} placeholder="platform" /> },
-              ]}
-            />
-          </FormField>
-          <FormField label="Account Tags">
-            <AttributeEditor
-              items={accountTags}
-              onAddButtonClick={() => setAccountTags([...accountTags, { key: '', value: '' }])}
-              onRemoveButtonClick={({ detail: { itemIndex } }) => setAccountTags(accountTags.filter((_, i) => i !== itemIndex))}
-              addButtonText="Add tag"
-              removeButtonText="Remove"
-              empty="No account tags"
-              definition={[
-                { label: 'Key', control: (item, idx) => <Input value={item.key} onChange={({ detail }) => { const t = [...accountTags]; t[idx] = { ...t[idx], key: detail.value }; setAccountTags(t); }} placeholder="Owner" /> },
-                { label: 'Value', control: (item, idx) => <Input value={item.value} onChange={({ detail }) => { const t = [...accountTags]; t[idx] = { ...t[idx], value: detail.value }; setAccountTags(t); }} placeholder="cloud-platform" /> },
-              ]}
-            />
-          </FormField>
-          <SpaceBetween size="s" direction="horizontal">
-            <Button onClick={dryRun} loading={loading}>Dry Run</Button>
-            <Button variant="primary" onClick={fullPipeline} loading={loading}>Full Pipeline</Button>
-          </SpaceBetween>
+          <ExpandableSection headerText="Advanced">
+            <SpaceBetween size="m">
+              <FormField label="Event type code" description="Leave blank for the service's planned lifecycle event.">
+                <Input value={eventTypeCode} onChange={({ detail }) => setEventTypeCode(detail.value)} placeholder={defaultEventType(service)} />
+              </FormField>
+              <FormField label="Account tags">
+                <TagEditor items={accountTags} onChange={setAccountTags} empty="No account tags" keyHint="Owner" valueHint="cloud-platform" />
+              </FormField>
+              <FormField label="Resource tags">
+                <TagEditor items={resourceTags} onChange={setResourceTags} empty="No resource tags" keyHint="Team" valueHint="platform" />
+              </FormField>
+              <FormField label="Type of run">
+                <RadioGroup
+                  value={mode}
+                  onChange={({ detail }) => setMode(detail.value as 'dry' | 'pipeline')}
+                  items={[
+                    { value: 'dry', label: 'Dry run', description: 'Show where the ticket would go. Nothing is created.' },
+                    { value: 'pipeline', label: 'Full pipeline', description: 'Send the event through Compass and create a real ticket in the ITSM.' },
+                  ]}
+                />
+              </FormField>
+            </SpaceBetween>
+          </ExpandableSection>
+          <Button variant="primary" onClick={run} loading={loading} disabled={!accountValid}>
+            {mode === 'dry' ? 'Create ticket (dry run)' : 'Create ticket'}
+          </Button>
         </SpaceBetween>
       </Container>
 
-      {loading && <Spinner size="large" />}
-
-      {traceResult && (
-        <Container header={<Header variant="h2">Routing Trace</Header>}>
-          {traceResult.error ? (
-            <Alert type="error">{traceResult.error}</Alert>
-          ) : (
+      {result && (
+        <Container header={<Header variant="h2">{result.mode === 'dry' ? 'Dry run result' : 'Test event sent'}</Header>}>
+          {result.data.error ? (
+            <Alert type="error">{result.data.error}</Alert>
+          ) : result.mode === 'dry' ? (
             <SpaceBetween size="s">
-              {traceResult.resolvedProject && (
-                <Alert type="success">Resolved to project: <strong>{traceResult.resolvedProject}</strong> (via {traceResult.resolvedBy})</Alert>
-              )}
-              {traceResult.fallbackChain?.map((step: any, i: number) => (
-                <StatusIndicator key={i} type={step.result ? 'success' : 'stopped'}>
-                  {step.method}: checked "{step.checked}" → {step.result || 'no match'}
+              <Box>For {result.data.accountName || accountName || accountId}, a ticket would be created in:</Box>
+              {describeTargets(result.data).map(t => (
+                <StatusIndicator key={t.platform} type={t.ok ? 'success' : 'warning'}>
+                  <b>{t.platform}:</b> {t.text}
                 </StatusIndicator>
               ))}
-              {!traceResult.resolvedProject && !traceResult.fallbackChain && (
-                <Alert type="info"><pre>{JSON.stringify(traceResult, null, 2)}</pre></Alert>
-              )}
+              <Box variant="small">Nothing was created. Choose Full pipeline under Advanced to create a real ticket.</Box>
             </SpaceBetween>
-          )}
-        </Container>
-      )}
-
-      {pipelineResult && (
-        <Container header={<Header variant="h2">Pipeline Result</Header>}>
-          {pipelineResult.error ? (
-            <Alert type="error">{pipelineResult.error}</Alert>
           ) : (
-            <Alert type="success">Event published successfully. {pipelineResult.published} event(s) sent. Click Sync to see results.</Alert>
+            <SpaceBetween size="s">
+              <StatusIndicator type="success">Sent {result.data.published} test event(s). The ticket appears within a minute or so.</StatusIndicator>
+              <Box variant="small">Click Sync on Health Events to see it. If the Alert Approvals whitelist is on and this alert type isn't approved, the event is recorded but held back, and no ticket is created.</Box>
+            </SpaceBetween>
           )}
         </Container>
       )}
@@ -216,7 +250,7 @@ export default function Testing() {
       <Header variant="h1">Testing</Header>
       <Tabs
         tabs={[
-          { label: 'Route Test', id: 'route-test', content: <RouteTestTab /> },
+          { label: 'Generate Test', id: 'generate-test', content: <GenerateTestTab /> },
           { label: 'Bulk Generation', id: 'bulk-generation', content: <BulkGenerationTab /> },
           { label: 'Resource Lifecycle', id: 'resource-lifecycle', content: <ResourceLifecycleTab /> },
         ]}
