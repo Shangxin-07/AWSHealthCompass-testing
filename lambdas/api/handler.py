@@ -899,15 +899,18 @@ try:
     from coverage_handlers import (  # noqa: E402
         handle_routing_coverage as _handle_routing_coverage,
         handle_unroutable as _handle_unroutable,
+        handle_recheck_routing as _handle_recheck_routing,
     )
 except ImportError:
     from lambdas.api.coverage_handlers import (  # noqa: E402
         handle_routing_coverage as _handle_routing_coverage,
         handle_unroutable as _handle_unroutable,
+        handle_recheck_routing as _handle_recheck_routing,
     )
 
 _ROUTES[("GET", "/api/routing/coverage")] = _handle_routing_coverage
 _ROUTES[("GET", "/api/routing/coverage/unroutable")] = _handle_unroutable
+_ROUTES[("POST", "/api/routing/coverage/recheck")] = _handle_recheck_routing
 _ROUTES[("GET", "/api/metrics/routing-coverage")] = _handle_routing_coverage
 
 # ===================================================================

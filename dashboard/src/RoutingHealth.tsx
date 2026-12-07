@@ -9,6 +9,7 @@ import Spinner from '@cloudscape-design/components/spinner';
 import BarChart from '@cloudscape-design/components/bar-chart';
 import ColumnLayout from '@cloudscape-design/components/column-layout';
 import Link from '@cloudscape-design/components/link';
+import Button from '@cloudscape-design/components/button';
 import { apiFetch } from './api';
 
 interface CoverageData {
@@ -37,8 +38,13 @@ interface UnroutableData {
   resources: UnroutableResource[];
 }
 
-export default function RoutingHealth() {
+interface RecheckResult { checked: number; rerouted: number; stillFailing: number; partial: boolean; }
+
+export default function RoutingHealth({ isAdmin = false }: { isAdmin?: boolean }) {
   const [coverage, setCoverage] = useState<CoverageData | null>(null);
+  const [rechecking, setRechecking] = useState(false);
+  const [recheck, setRecheck] = useState<RecheckResult | { error: string } | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
   const [unroutable, setUnroutable] = useState<UnroutableData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -61,9 +67,22 @@ export default function RoutingHealth() {
       }
     }
     load();
-  }, []);
+  }, [reloadKey]);
 
-  if (loading) return <Box textAlign="center" margin={{ top: 'xxxl' }}><Spinner size="large" /></Box>;
+  const runRecheck = async () => {
+    setRechecking(true);
+    setRecheck(null);
+    try {
+      setRecheck(await apiFetch('/routing/coverage/recheck', { method: 'POST', body: '{}' }));
+      setReloadKey(k => k + 1);
+    } catch (e: any) {
+      setRecheck({ error: e.message });
+    } finally {
+      setRechecking(false);
+    }
+  };
+
+  if (loading && !coverage) return <Box textAlign="center" margin={{ top: 'xxxl' }}><Spinner size="large" /></Box>;
   if (error) return <Alert type="error">{error}</Alert>;
   if (!coverage) return null;
 
@@ -132,15 +151,31 @@ export default function RoutingHealth() {
       )}
 
       {/* Suggestion Alert */}
+      {/* Failures recorded before routing was set up stay until re-checked or re-sent. */}
       {showSuggestion && (
         <Alert type="warning">
           Over 10% of sent resources failed routing. Review your routing configuration — consider adding account mappings or tag routing rules.
         </Alert>
       )}
 
+      {recheck && ('error' in recheck ? (
+        <Alert type="error" header="Re-check failed" dismissible onDismiss={() => setRecheck(null)}>{recheck.error}</Alert>
+      ) : (
+        <Alert type={recheck.stillFailing ? 'warning' : 'success'} header="Routing re-checked" dismissible onDismiss={() => setRecheck(null)}>
+          {recheck.checked === 0 ? 'Nothing to re-check.' : (
+            <>{recheck.rerouted} of {recheck.checked} resource(s) now route with the current configuration
+              {recheck.stillFailing ? `; ${recheck.stillFailing} still have no routing target` : ''}.</>
+          )}
+          {recheck.partial ? ' Not everything was checked in time; run it again for the rest.' : ''} No tickets were created.
+        </Alert>
+      ))}
+
       {/* Unroutable Resources Table */}
       {unroutable && unroutable.resources.length > 0 && (
-        <Container header={<Header variant="h2" description="Sent, but no routing rule gave a ticket target.">Routing failures ({unroutable.unroutableCount})</Header>}>
+        <Container header={<Header variant="h2" description="Sent, but no routing rule gave a ticket target when the event was processed."
+          actions={isAdmin ? (
+            <Button onClick={runRecheck} loading={rechecking} iconName="refresh">Re-check routing</Button>
+          ) : undefined}>Routing failures ({unroutable.unroutableCount})</Header>}>
           <Table
             items={unroutable.resources}
             columnDefinitions={[

@@ -114,7 +114,7 @@ function AuthenticatedApp() {
             {page === 'dashboard' && <Dashboard campaigns={campaigns} config={config} onRefresh={loadCampaigns} notify={notify} onNavigate={setPage} onSync={syncAll} onSplitPanelChange={onSplitPanelChange} />}
             {page === 'campaigns' && <Campaigns campaigns={activeCampaigns} config={config} onRefresh={loadCampaigns} notify={notify} onSync={syncAll} onSplitPanelChange={onSplitPanelChange} />}
             {page === 'alert-approvals' && <AlertApprovals isAdmin={isAdmin} notify={notify} />}
-            {page === 'routing-health' && <RoutingHealth />}
+            {page === 'routing-health' && <RoutingHealth isAdmin={isAdmin} />}
             {page === 'configuration' && <Configuration config={config} onSave={() => { loadConfig(); notify('success', 'Configuration saved'); }} />}
             {page === 'testing' && isAdmin && <Testing />}
           </>
