@@ -295,7 +295,6 @@ def handle_recheck_routing(event, context):
     stored, so tag routing isn't re-evaluated; such rows fall through to the
     account, service and default mappings.
     """
-    from resolve_core.resources import update_routed_via
     from resolve_core.routing import derive_routed_via, resolve_routing
 
     held = _held_back_campaigns()
@@ -303,14 +302,16 @@ def handle_recheck_routing(event, context):
     partial = False
     deadline = time.monotonic() + _SCAN_TIME_BUDGET_S
     try:
-        kw = {"ProjectionExpression": "campaignId, accountId, routedVia"}
+        kw = {"ProjectionExpression": "campaignId, trackingKey, accountId, routedVia"}
         while True:
             resp = _resources_table().scan(**kw)
             for item in resp.get("Items", []):
                 if item.get("routedVia") in _ROUTED or _is_held_back(item, held):
                     continue
+                # Exact rows: a campaign can hold one account's sent (failed)
+                # rows and later held-back rows; only the former are re-checked.
                 key = (item.get("campaignId", ""), item.get("accountId", ""))
-                pairs[key] = pairs.get(key, 0) + 1
+                pairs.setdefault(key, []).append(item["trackingKey"])
             if "LastEvaluatedKey" not in resp:
                 break
             if time.monotonic() >= deadline:
@@ -334,10 +335,12 @@ def handle_recheck_routing(event, context):
     deadline = time.monotonic() + _SCAN_TIME_BUDGET_S
     try:
         strategy = cfg("ROUTING_STRATEGY")
-        for (campaign_id, account_id), count in sorted(pairs.items()):
+        table = _resources_table()
+        for (campaign_id, account_id), tracking_keys in sorted(pairs.items()):
             if time.monotonic() >= deadline:
                 partial = True
                 break
+            count = len(tracking_keys)
             checked += count
             service = _extract_service(campaign_id)
             keys = ("ROUTING_STRATEGY", "ROUTING_DEFAULT", f"ROUTING#{account_id}", f"SERVICE_ROUTING#{service}")
@@ -348,7 +351,13 @@ def handle_recheck_routing(event, context):
                 still += count
                 continue
             routed_via = derive_routed_via(result, strategy)
-            update_routed_via(_resources_table(), campaign_id, routed_via, None, now, account_id=account_id)
+            for tk in tracking_keys:
+                table.update_item(
+                    Key={"campaignId": campaign_id, "trackingKey": tk},
+                    UpdateExpression="SET routedVia = :rv, updatedAt = :ua REMOVE routingError",
+                    ConditionExpression="attribute_exists(campaignId)",
+                    ExpressionAttributeValues={":rv": routed_via, ":ua": now},
+                )
             rerouted += count
             by_via[routed_via] = by_via.get(routed_via, 0) + count
     except ClientError:

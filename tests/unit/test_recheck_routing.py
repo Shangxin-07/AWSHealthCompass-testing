@@ -36,8 +36,12 @@ def env(monkeypatch):
             row("EC2:OLD", "111111111111", i, routedVia="error", routingError="No routing rule matched")
         row("EC2:OLD", "222222222222", 0, routedVia="account")                  # already routed
         row("RDS:HELD", "333333333333", 0)                                       # held back
+        # One account, one campaign: an earlier sent event failed, a later one was held back.
+        row("LAMBDA:MIXED", "444444444444", 0, routedVia="error", routingError="No routing rule matched")
+        row("LAMBDA:MIXED", "444444444444", 1)
         camps.put_item(Item={"campaignId": "EC2:OLD", "dispatched": True, "status": "ACTIVE"})
         camps.put_item(Item={"campaignId": "RDS:HELD", "dispatched": False, "status": "FILTERED"})
+        camps.put_item(Item={"campaignId": "LAMBDA:MIXED", "dispatched": False, "status": "ACTIVE"})
         spec = importlib.util.spec_from_file_location("cov_rc", os.path.join(ROOT, "lambdas/api/coverage_handlers.py"))
         m = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(m)
@@ -52,16 +56,19 @@ def test_recheck_reroutes_with_todays_default(env):
     m, res, cfg = env
     cfg.put_item(Item={"pk": "ROUTING_DEFAULT", "snow_assignment_group_id": GROUP, "snow_record_type": "incident"})
     b = json.loads(m.handle_recheck_routing({}, None)["body"])
-    assert b == {"checked": 3, "rerouted": 3, "stillFailing": 0, "byRoute": {"default": 3}, "partial": False}
+    assert b == {"checked": 4, "rerouted": 4, "stillFailing": 0, "byRoute": {"default": 4}, "partial": False}
     rv = _routed(res)
     assert [rv[f"EC2:OLD-111111111111-{i}"] for i in range(3)] == ["default"] * 3
     assert rv["EC2:OLD-222222222222-0"] == "account" and rv["RDS:HELD-333333333333-0"] is None   # untouched
+    assert rv["LAMBDA:MIXED-444444444444-0"] == "default"
+    assert rv["LAMBDA:MIXED-444444444444-1"] is None          # held-back row of the same account untouched
+    assert all("routingError" not in i for i in res.scan()["Items"] if i.get("routedVia") == "default")
     cov = json.loads(m.handle_routing_coverage({}, None)["body"])
-    assert cov["breakdown"]["failed"] == 0 and cov["breakdown"]["heldBack"] == 1
+    assert cov["breakdown"]["failed"] == 0 and cov["breakdown"]["heldBack"] == 2
 
 
 def test_recheck_leaves_failures_when_still_no_target(env):
     m, res, _ = env
     b = json.loads(m.handle_recheck_routing({}, None)["body"])
-    assert b["rerouted"] == 0 and b["stillFailing"] == 3
+    assert b["rerouted"] == 0 and b["stillFailing"] == 4
     assert _routed(res)["EC2:OLD-111111111111-0"] == "error"
