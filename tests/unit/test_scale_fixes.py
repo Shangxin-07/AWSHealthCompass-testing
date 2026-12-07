@@ -93,6 +93,7 @@ def test_coverage_scans_all_pages(coverage, monkeypatch):
         for i in range(25)  # > old 10-page cap
     ] + [{"Items": [{"routedVia": "default"}]}]
     monkeypatch.setattr(coverage, "_resources_table", lambda: table)
+    monkeypatch.setattr(coverage, "_campaigns_table", lambda: MagicMock(**{"scan.return_value": {"Items": []}}))
     import json
     body = json.loads(coverage.handle_routing_coverage({}, None)["body"])
     assert body["totalResources"] == 126
@@ -103,6 +104,7 @@ def test_coverage_partial_on_time_budget(coverage, monkeypatch):
     table = MagicMock()
     table.scan.return_value = {"Items": [{"routedVia": "account"}], "LastEvaluatedKey": {"k": 1}}
     monkeypatch.setattr(coverage, "_resources_table", lambda: table)
+    monkeypatch.setattr(coverage, "_campaigns_table", lambda: MagicMock(**{"scan.return_value": {"Items": []}}))
     monkeypatch.setattr(coverage, "_SCAN_TIME_BUDGET_S", -1)
     import json
     body = json.loads(coverage.handle_routing_coverage({}, None)["body"])

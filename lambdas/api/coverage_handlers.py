@@ -64,8 +64,44 @@ def _error(status_code: int, code: str, message: str) -> dict:
 # GET /api/routing/coverage
 # ===================================================================
 
+_ROUTED = ("resourceTag", "accountTag", "account", "service", "default")
+
+
+def _held_back_campaigns() -> dict:
+    """campaignId -> dispatchMode for campaigns the dispatch rules held back.
+
+    The Processor stops before routing a held-back event, so its resources
+    have no routedVia. They weren't sent, which isn't a routing failure.
+    """
+    held = {}
+    kw = {"ProjectionExpression": "campaignId, dispatched, #s, dispatchMode",
+          "ExpressionAttributeNames": {"#s": "status"}}
+    while True:
+        try:
+            resp = _campaigns_table().scan(**kw)
+        except ClientError:   # degrade to the old counting rather than fail the page
+            logger.exception("Campaign scan failed; held-back resources count as unrouted")
+            return {}
+        for c in resp.get("Items", []):
+            if c.get("dispatched") is False or c.get("status") == "FILTERED":
+                held[c.get("campaignId", "")] = c.get("dispatchMode", "")
+        if "LastEvaluatedKey" not in resp:
+            return held
+        kw["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
+
+
+def _is_held_back(item: dict, held: dict) -> bool:
+    return item.get("routedVia") not in _ROUTED and item.get("routedVia") != "error" \
+        and item.get("campaignId", "") in held
+
+
 def handle_routing_coverage(event, context):
-    """Scan ResourcesTable and aggregate routedVia field values."""
+    """Scan ResourcesTable and aggregate routedVia field values.
+
+    Resources of held-back campaigns (Alert Approvals whitelist or another
+    dispatch filter) are counted as heldBack, not failed, and coverage is
+    the share of *sent* resources that routed.
+    """
     breakdown = {
         "resourceTag": 0,
         "accountTag": 0,
@@ -73,13 +109,16 @@ def handle_routing_coverage(event, context):
         "service": 0,
         "default": 0,
         "failed": 0,
+        "heldBack": 0,
     }
     total = 0
     partial = False
+    held_campaigns = set()
 
     try:
+        held = _held_back_campaigns()
         scan_kwargs = {
-            "ProjectionExpression": "routedVia",
+            "ProjectionExpression": "routedVia, campaignId",
         }
         deadline = time.monotonic() + _SCAN_TIME_BUDGET_S
         while True:
@@ -87,8 +126,11 @@ def handle_routing_coverage(event, context):
             for item in resp.get("Items", []):
                 total += 1
                 routed_via = item.get("routedVia")
-                if routed_via in ("resourceTag", "accountTag", "account", "service", "default"):
+                if routed_via in _ROUTED:
                     breakdown[routed_via] += 1
+                elif _is_held_back(item, held):
+                    breakdown["heldBack"] += 1
+                    held_campaigns.add(item.get("campaignId", ""))
                 else:
                     # error, missing, null → failed
                     breakdown["failed"] += 1
@@ -110,18 +152,23 @@ def handle_routing_coverage(event, context):
             "coveragePercent": 0,
             "totalResources": 0,
             "routedResources": 0,
+            "sentResources": 0,
+            "heldBackCampaigns": 0,
             "breakdown": breakdown,
             "message": "No resources tracked yet. Ingest Health events to see routing coverage.",
             "partial": partial,
         })
 
-    routed = total - breakdown["failed"]
-    coverage_pct = round((routed / total) * 100, 1)
+    sent = total - breakdown["heldBack"]
+    routed = sent - breakdown["failed"]
+    coverage_pct = round((routed / sent) * 100, 1) if sent else 0
 
     return _success(200, {
         "coveragePercent": coverage_pct,
         "totalResources": total,
         "routedResources": routed,
+        "sentResources": sent,
+        "heldBackCampaigns": len(held_campaigns),
         "breakdown": breakdown,
         "message": None,
         "partial": partial,
@@ -133,12 +180,18 @@ def handle_routing_coverage(event, context):
 # ===================================================================
 
 def handle_unroutable(event, context):
-    """Scan ResourcesTable for resources with routedVia=error or missing."""
+    """Scan ResourcesTable for resources with routedVia=error or missing.
+
+    Resources of held-back campaigns are not unroutable; they're counted
+    separately as heldBackCount.
+    """
     resources = []
     total_unroutable = 0
+    held_count = 0
     partial = False
 
     try:
+        held = _held_back_campaigns()
         scan_kwargs = {
             "ProjectionExpression": "campaignId, trackingKey, entityValue, accountId, routedVia, routingError",
         }
@@ -147,7 +200,9 @@ def handle_unroutable(event, context):
             resp = _resources_table().scan(**scan_kwargs)
             for item in resp.get("Items", []):
                 routed_via = item.get("routedVia")
-                if routed_via not in ("resourceTag", "accountTag", "account", "service", "default"):
+                if _is_held_back(item, held):
+                    held_count += 1
+                elif routed_via not in _ROUTED:
                     total_unroutable += 1
                     if len(resources) < _UNROUTABLE_LIMIT:
                         resources.append({
@@ -172,6 +227,7 @@ def handle_unroutable(event, context):
 
     return _success(200, {
         "unroutableCount": total_unroutable,
+        "heldBackCount": held_count,
         "resources": resources,
         "partial": partial,
     })
