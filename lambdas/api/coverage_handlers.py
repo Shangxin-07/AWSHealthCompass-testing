@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 
 RESOURCES_TABLE = os.environ.get("RESOURCES_TABLE", "compass-resources")
 CAMPAIGNS_TABLE = os.environ.get("CAMPAIGNS_TABLE", "compass-campaigns")
+CONFIG_TABLE = os.environ.get("CONFIG_TABLE", "compass-config")
 CORS_ORIGIN = os.environ.get("CORS_ALLOW_ORIGIN", "*")
 
 CORS_HEADERS = {
@@ -42,6 +43,10 @@ def _resources_table():
 
 def _campaigns_table():
     return _dynamodb.Table(CAMPAIGNS_TABLE)
+
+
+def _config_table():
+    return _dynamodb.Table(CONFIG_TABLE)
 
 
 def _success(status_code: int, body) -> dict:
@@ -270,3 +275,87 @@ def _extract_service(campaign_id: str) -> str:
     if ":" in campaign_id:
         return campaign_id.split(":")[0].upper()
     return ""
+
+
+# ===================================================================
+# POST /api/routing/coverage/recheck
+# ===================================================================
+
+def handle_recheck_routing(event, context):
+    """Re-run routing for sent-but-unrouted resources with today's config.
+
+    Resources keep the routing result from when their event was processed.
+    Ones recorded before routing was configured stay "failed" until their
+    campaign is dispatched again, which a held-back type never is. This
+    re-resolves each (campaign, account) with the same resolve_routing() the
+    Processor uses and updates routedVia where a target now exists.
+
+    Labels only: no ticket is created and nothing is sent to the ITSM
+    (Alert Approvals "Send now" does that). Account and resource tags aren't
+    stored, so tag routing isn't re-evaluated; such rows fall through to the
+    account, service and default mappings.
+    """
+    from resolve_core.resources import update_routed_via
+    from resolve_core.routing import derive_routed_via, resolve_routing
+
+    held = _held_back_campaigns()
+    pairs: dict = {}
+    partial = False
+    deadline = time.monotonic() + _SCAN_TIME_BUDGET_S
+    try:
+        kw = {"ProjectionExpression": "campaignId, accountId, routedVia"}
+        while True:
+            resp = _resources_table().scan(**kw)
+            for item in resp.get("Items", []):
+                if item.get("routedVia") in _ROUTED or _is_held_back(item, held):
+                    continue
+                key = (item.get("campaignId", ""), item.get("accountId", ""))
+                pairs[key] = pairs.get(key, 0) + 1
+            if "LastEvaluatedKey" not in resp:
+                break
+            if time.monotonic() >= deadline:
+                partial = True
+                break
+            kw["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
+    except ClientError:
+        logger.exception("Resource scan failed for routing re-check")
+        return _error(500, "SYS_INTERNAL_ERROR", "An internal error occurred.")
+
+    cache: dict = {}
+
+    def cfg(pk):
+        if pk not in cache:
+            cache[pk] = _config_table().get_item(Key={"pk": pk}).get("Item")
+        return cache[pk]
+
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    checked = rerouted = still = 0
+    by_via: dict = {}
+    deadline = time.monotonic() + _SCAN_TIME_BUDGET_S
+    try:
+        strategy = cfg("ROUTING_STRATEGY")
+        for (campaign_id, account_id), count in sorted(pairs.items()):
+            if time.monotonic() >= deadline:
+                partial = True
+                break
+            checked += count
+            service = _extract_service(campaign_id)
+            keys = ("ROUTING_STRATEGY", "ROUTING_DEFAULT", f"ROUTING#{account_id}", f"SERVICE_ROUTING#{service}")
+            config_cache = {k: v for k in keys if (v := cfg(k))}
+            result = resolve_routing({"affectedAccount": account_id, "service": service},
+                                     {"account": account_id}, {}, [], config_cache)
+            if not result.get("platforms"):
+                still += count
+                continue
+            routed_via = derive_routed_via(result, strategy)
+            update_routed_via(_resources_table(), campaign_id, routed_via, None, now, account_id=account_id)
+            rerouted += count
+            by_via[routed_via] = by_via.get(routed_via, 0) + count
+    except ClientError:
+        logger.exception("Config read failed for routing re-check")
+        return _error(500, "SYS_INTERNAL_ERROR", "An internal error occurred.")
+
+    logger.info("Routing re-check — checked=%d rerouted=%d still_failing=%d partial=%s",
+                checked, rerouted, still, partial)
+    return _success(200, {"checked": checked, "rerouted": rerouted, "stillFailing": still,
+                          "byRoute": by_via, "partial": partial})

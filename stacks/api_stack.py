@@ -856,6 +856,7 @@ class ApiStack(cdk.Stack):
         routing_coverage = routing_api.add_resource("coverage")
         routing_coverage.add_method("GET", integration, **auth_opts)
         routing_coverage.add_resource("unroutable").add_method("GET", integration, **auth_opts)
+        routing_coverage.add_resource("recheck").add_method("POST", integration, **auth_opts)
 
         # /api/routing/orphans (Orphan Queue Visibility)
         routing_api.add_resource("orphans").add_method("GET", integration, **auth_opts)
