@@ -3,7 +3,7 @@ import Header from '@cloudscape-design/components/header';
 import SpaceBetween from '@cloudscape-design/components/space-between';
 import Container from '@cloudscape-design/components/container';
 import Table from '@cloudscape-design/components/table';
-import Button from '@cloudscape-design/components/button';
+import Button, { type ButtonProps } from '@cloudscape-design/components/button';
 import Box from '@cloudscape-design/components/box';
 import Alert from '@cloudscape-design/components/alert';
 import Toggle from '@cloudscape-design/components/toggle';
@@ -41,6 +41,17 @@ export function approvalLabel(t: AlertType, whitelist: boolean): { type: 'succes
   if (t.revoked) return { type: 'stopped', text: `Revoked by ${t.revoked.revokedBy}` };
   return { type: 'pending', text: 'Pending approval' };
 }
+
+// Cloudscape has no "danger" button variant, so colour Revoke red by hand
+// to set it apart from Approve and Send now.
+const REVOKE_STYLE: ButtonProps.Style = {
+  root: {
+    color: { default: '#d91515', hover: '#a30d0d', active: '#a30d0d' },
+    borderColor: { default: '#d91515', hover: '#a30d0d', active: '#a30d0d' },
+    background: { default: '#ffffff', hover: '#fff5f5', active: '#ffe5e5' },
+    focusRing: { borderColor: '#d91515' },
+  },
+};
 
 export default function AlertApprovals({ isAdmin, notify }: Props) {
   const [data, setData] = useState<any>(null);
@@ -156,7 +167,7 @@ export default function AlertApprovals({ isAdmin, notify }: Props) {
               {whitelist && !t.approved && (
                 <Button loading={busy === `a:${t.eventTypeCode}:${t.eventTypeCategory}`} onClick={() => approve(t)}>Approve</Button>)}
               {whitelist && t.approved && t.approval && (
-                <Button loading={busy === `r:${t.eventTypeCode}:${t.eventTypeCategory}`} onClick={() => revoke(t)}>Revoke</Button>)}
+                <Button loading={busy === `r:${t.eventTypeCode}:${t.eventTypeCategory}`} style={REVOKE_STYLE} onClick={() => revoke(t)}>Revoke</Button>)}
               {(!whitelist || t.approved) && t.ticketableAccounts > 0 && (
                 <Button variant="primary" loading={busy === `s:${t.eventTypeCode}:${t.eventTypeCategory}`} onClick={() => previewSend(t)}>Send now</Button>)}
             </SpaceBetween>
