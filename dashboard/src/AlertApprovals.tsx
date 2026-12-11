@@ -148,7 +148,10 @@ export default function AlertApprovals({ isAdmin, notify }: Props) {
           { id: 'resources', header: 'Resources', cell: t => t.resources },
           { id: 'unticketed', header: 'Without ticket', cell: t => t.ticketableAccounts ? `${t.ticketableAccounts} account(s)` : '—' },
           { id: 'seen', header: 'Last seen', cell: t => ageOf(t.lastSeen) },
-          { id: 'actions', header: 'Actions', cell: t => !isAdmin ? null : (
+          { id: 'actions', header: 'Actions', minWidth: 200, cell: t => !isAdmin ? null : (
+            // Keep the buttons on one line: in a narrow column Cloudscape would
+            // otherwise break the labels mid-word ("Appro / ve").
+            <div style={{ whiteSpace: 'nowrap', width: 'max-content' }}>
             <SpaceBetween direction="horizontal" size="xs">
               {whitelist && !t.approved && (
                 <Button loading={busy === `a:${t.eventTypeCode}:${t.eventTypeCategory}`} onClick={() => approve(t)}>Approve</Button>)}
@@ -156,7 +159,8 @@ export default function AlertApprovals({ isAdmin, notify }: Props) {
                 <Button loading={busy === `r:${t.eventTypeCode}:${t.eventTypeCategory}`} onClick={() => revoke(t)}>Revoke</Button>)}
               {(!whitelist || t.approved) && t.ticketableAccounts > 0 && (
                 <Button variant="primary" loading={busy === `s:${t.eventTypeCode}:${t.eventTypeCategory}`} onClick={() => previewSend(t)}>Send now</Button>)}
-            </SpaceBetween>) },
+            </SpaceBetween>
+            </div>) },
         ]}
         empty={<Box textAlign="center">No alerts recorded yet.</Box>}
       />
