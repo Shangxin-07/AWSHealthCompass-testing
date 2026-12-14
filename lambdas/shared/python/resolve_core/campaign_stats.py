@@ -211,6 +211,52 @@ def recount_campaign(resources_table: Any, stats_table: Any, campaigns_table: An
     return tot
 
 
+def recount_account(resources_table: Any, stats_table: Any, campaign_id: str,
+                    account_id: str, now: str) -> bool:
+    """Rebuild one account's stats item from its resource rows.
+
+    For the ITSM integrations, right after they write tickets onto an
+    account's rows: those writes change ticket counts (t_none -> t_created)
+    but no campaign totals, so only this account's item needs rebuilding.
+    Without it, Alert Approvals keeps offering "Send now" for accounts that
+    already have tickets until the hourly Sync recount.
+
+    Best effort: returns False (and logs) on failure; never raises
+    ClientError, so ticketing never fails because of the counters.
+    """
+    if stats_table is None or not campaign_id or not _ACCOUNT_RE.match(str(account_id or "")):
+        return False
+    try:
+        kw: Dict[str, Any] = {
+            "KeyConditionExpression": "campaignId = :c",
+            "FilterExpression": "accountId = :a",
+            "ExpressionAttributeValues": {":c": campaign_id, ":a": account_id},
+            "ProjectionExpression": "accountId, healthStatus, ticketStatus",
+        }
+        agg = Deltas()
+        while True:
+            r = resources_table.query(**kw)
+            for row in r.get("Items", []):
+                agg.new_row(row.get("accountId"), row.get("healthStatus"),
+                            row.get("ticketStatus") or "none")
+            if "LastEvaluatedKey" not in r:
+                break
+            kw["ExclusiveStartKey"] = r["LastEvaluatedKey"]
+        built = dict(agg.items()).get(account_id)
+        if not built:
+            return False   # no rows (yet) — nothing to count
+        item = {"campaignId": campaign_id, "accountId": account_id,
+                "updatedAt": now, "recountedAt": now}
+        item.update({k: 0 for k in _HEALTH_FIELDS})
+        item.update(built)
+        stats_table.put_item(Item=item)
+        return True
+    except ClientError as exc:
+        logger.warning("Account stats recount failed — campaign_id=%s code=%s",
+                       campaign_id[:256], exc.response.get("Error", {}).get("Code", ""))
+        return False
+
+
 def ensure_stats(resources_table: Any, stats_table: Any, campaigns_table: Any,
                  campaign: dict, now: str) -> List[dict]:
     """Stats items for a campaign, recounting first if it has never been tracked."""
