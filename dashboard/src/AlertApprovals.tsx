@@ -159,10 +159,11 @@ export default function AlertApprovals({ isAdmin, notify }: Props) {
           { id: 'resources', header: 'Resources', cell: t => t.resources },
           { id: 'unticketed', header: 'Without ticket', cell: t => t.ticketableAccounts ? `${t.ticketableAccounts} account(s)` : '—' },
           { id: 'seen', header: 'Last seen', cell: t => ageOf(t.lastSeen) },
-          { id: 'actions', header: 'Actions', minWidth: 200, cell: t => !isAdmin ? null : (
-            // Keep the buttons on one line: in a narrow column Cloudscape would
-            // otherwise break the labels mid-word ("Appro / ve").
-            <div style={{ whiteSpace: 'nowrap', width: 'max-content' }}>
+          { id: 'actions', header: 'Actions', minWidth: 240, cell: t => !isAdmin ? null : (
+            // Never break a label mid-word ("Appro / ve"), but let the buttons
+            // themselves wrap onto a second line rather than overflow the
+            // column (Revoke + Send now was clipped at the table edge).
+            <div style={{ whiteSpace: 'nowrap' }}>
             <SpaceBetween direction="horizontal" size="xs">
               {whitelist && !t.approved && (
                 <Button loading={busy === `a:${t.eventTypeCode}:${t.eventTypeCategory}`} onClick={() => approve(t)}>Approve</Button>)}
