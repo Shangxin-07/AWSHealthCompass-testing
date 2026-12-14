@@ -6,6 +6,7 @@ Amazon SNS subscription, AWS Secrets Manager secret, Amazon CloudWatch DLQ alarm
 All resources deploy to the primary region (-c primary_region, default us-east-1). Depends on CompassCore stack.
 Deployment gated by context flag: deploy_servicenow=true
 """
+from __future__ import annotations
 import aws_cdk as cdk
 from aws_cdk import (
     Duration,
@@ -35,6 +36,7 @@ class ServiceNowIntegrationStack(cdk.Stack):
                  resources_table: dynamodb.Table,
                  config_table: dynamodb.Table,
                  payload_bucket: s3.Bucket,
+                 stats_table: dynamodb.Table | None = None,
                  **kwargs) -> None:
         super().__init__(scope, id,
                          description="(uksb-1xprlbuzr3) Compass ServiceNow integration",
@@ -120,6 +122,7 @@ class ServiceNowIntegrationStack(cdk.Stack):
                 "CAMPAIGNS_TABLE": campaigns_table.table_name,
                 "RESOURCES_TABLE": resources_table.table_name,
                 "CONFIG_TABLE": config_table.table_name,
+                **({"STATS_TABLE": stats_table.table_name} if stats_table else {}),
                 "SERVICENOW_SECRET_ARN": self.servicenow_secret.secret_arn,
                 "PAYLOAD_BUCKET": payload_bucket.bucket_name,
                 "LOG_LEVEL": "INFO",
@@ -143,6 +146,8 @@ class ServiceNowIntegrationStack(cdk.Stack):
         campaigns_table.grant_read_write_data(self.servicenow_lambda)
         resources_table.grant_read_write_data(self.servicenow_lambda)
         config_table.grant_read_data(self.servicenow_lambda)
+        if stats_table is not None:  # per-account ticket counts after ticket writes
+            stats_table.grant_read_write_data(self.servicenow_lambda)
         self.servicenow_secret.grant_read(self.servicenow_lambda)
         self.servicenow_secret.grant_write(self.servicenow_lambda)  # Token refresh writes
         payload_bucket.grant_read(self.servicenow_lambda)

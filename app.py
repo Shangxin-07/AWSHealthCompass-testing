@@ -76,6 +76,7 @@ jira = JiraIntegrationStack(app, "CompassJira",
     config_table=core.config_table,
     jira_secret=core.jira_secret,
     payload_bucket=core.payload_bucket,
+    stats_table=core.stats_table,
 )
 
 # CTRL-02: ServiceNow stack MUST NOT deploy without explicit opt-in.
@@ -89,6 +90,7 @@ if app.node.try_get_context("deploy_servicenow") == "true":
         resources_table=core.resources_table,
         config_table=core.config_table,
         payload_bucket=core.payload_bucket,
+        stats_table=core.stats_table,
     )
 
 # CTRL-01: Strict string comparison — "true" only, not truthy.

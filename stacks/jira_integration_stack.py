@@ -5,6 +5,7 @@ Amazon SNS subscription, Amazon CloudWatch log group, DLQ alarm.
 
 All resources deploy to the primary region (-c primary_region, default us-east-1). Depends on CompassCore stack.
 """
+from __future__ import annotations
 import aws_cdk as cdk
 from aws_cdk import (
     Duration,
@@ -35,6 +36,7 @@ class JiraIntegrationStack(cdk.Stack):
                  config_table: dynamodb.Table,
                  jira_secret: secretsmanager.Secret,
                  payload_bucket: s3.Bucket,
+                 stats_table: dynamodb.Table | None = None,
                  **kwargs) -> None:
         super().__init__(scope, id,
                          description="(uksb-1xprlbuzr3) Compass JIRA integration",
@@ -110,6 +112,7 @@ class JiraIntegrationStack(cdk.Stack):
                 "CAMPAIGNS_TABLE": campaigns_table.table_name,
                 "RESOURCES_TABLE": resources_table.table_name,
                 "CONFIG_TABLE": config_table.table_name,
+                **({"STATS_TABLE": stats_table.table_name} if stats_table else {}),
                 "JIRA_SECRET_ARN": jira_secret.secret_arn,
                 "PAYLOAD_BUCKET": payload_bucket.bucket_name,
                 "LOG_LEVEL": "INFO",
@@ -133,6 +136,8 @@ class JiraIntegrationStack(cdk.Stack):
         campaigns_table.grant_read_write_data(self.jira_lambda)
         resources_table.grant_read_write_data(self.jira_lambda)
         config_table.grant_read_data(self.jira_lambda)
+        if stats_table is not None:  # per-account ticket counts after ticket writes
+            stats_table.grant_read_write_data(self.jira_lambda)
         jira_secret.grant_read(self.jira_lambda)
         payload_bucket.grant_read(self.jira_lambda)
         # SQS consume permissions auto-granted by SqsEventSource

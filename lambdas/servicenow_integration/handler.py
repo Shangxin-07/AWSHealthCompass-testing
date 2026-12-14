@@ -27,7 +27,7 @@ from resolve_core.servicenow_formatter import ServiceNowFormatter
 from resolve_core.itsm_client import ITSMAPIError
 from resolve_core.config_schema import PK_SNOW_CONNECTION
 from resolve_core.constants import TICKET_SUMMARY_PREFIX
-from resolve_core import snow_ticket_defaults
+from resolve_core import campaign_stats, snow_ticket_defaults
 from resolve_core.ticket_builder import format_account_display
 
 logger = logging.getLogger("compass")
@@ -37,6 +37,7 @@ logger.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
 _CONFIG_TABLE = os.environ.get("CONFIG_TABLE", "compass-config")
 _CAMPAIGNS_TABLE = os.environ.get("CAMPAIGNS_TABLE", "compass-campaigns")
 _RESOURCES_TABLE = os.environ.get("RESOURCES_TABLE", "compass-resources")
+_STATS_TABLE = os.environ.get("STATS_TABLE", "")
 _SNOW_SECRET_ARN = os.environ.get("SERVICENOW_SECRET_ARN", "")
 _AWS_REGION = os.environ.get("AWS_REGION", "us-east-1")
 
@@ -309,7 +310,16 @@ def _record_ticket(campaign_id: str, rows: list, ticket: dict) -> int:
         except ClientError as exc:
             logger.warning("snow_ticket_record_failed — campaign=%s code=%s", campaign_id,
                            exc.response.get("Error", {}).get("Code", ""))
+    if written:
+        _refresh_account_stats(campaign_id, rows[0].get("accountId", ""), now)
     return written
+
+
+def _refresh_account_stats(campaign_id: str, account_id: str, now: str) -> None:
+    """Bring the account's ticket counts up to date (best effort)."""
+    if _STATS_TABLE:
+        campaign_stats.recount_account(_dynamodb.Table(_RESOURCES_TABLE),
+                                       _dynamodb.Table(_STATS_TABLE), campaign_id, account_id, now)
 
 
 def _update_ticket(client: ServiceNowClient, payload: dict, ticket: dict, rows: list) -> None:

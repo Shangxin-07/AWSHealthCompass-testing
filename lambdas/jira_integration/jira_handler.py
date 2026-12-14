@@ -20,6 +20,7 @@ from botocore.exceptions import ClientError
 
 from resolve_core.jira_client import BulkCreateResult, JiraApiError, JiraNotFoundError
 from resolve_core.routing import lookup_account_name
+from resolve_core import campaign_stats
 from resolve_core.jira_client import JiraClient as JiraClient  # noqa: keep as module-level for patching
 from resolve_core.ticket_builder import build_template_a, build_template_b
 
@@ -46,6 +47,7 @@ logger.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
 
 _CAMPAIGNS_TABLE = os.environ.get("CAMPAIGNS_TABLE", "compass-campaigns")
 _RESOURCES_TABLE = os.environ.get("RESOURCES_TABLE", "compass-resources")
+_STATS_TABLE = os.environ.get("STATS_TABLE", "")
 _CONFIG_TABLE = os.environ.get("CONFIG_TABLE", "compass-config")
 _PAYLOAD_BUCKET = os.environ.get("PAYLOAD_BUCKET", "")
 _AWS_REGION = os.environ.get("AWS_REGION", "us-east-1")
@@ -629,6 +631,51 @@ def _update_tickets_jira(
 
 
 def handle(event: dict, context: Any) -> dict:
+    """Handle the event, then bring its accounts' ticket counts up to date.
+
+    Ticket writes change per-account ticket counts; without this the
+    dashboard (Alert Approvals "Send now", campaign ticket figures) lags
+    until the hourly Sync recount.
+    """
+    result = _handle(event, context)
+    try:
+        _refresh_ticket_stats(event)
+    except Exception:  # never let the counters fail ticketing
+        logger.warning("Ticket stats refresh failed", exc_info=True)
+    return result
+
+
+def _refresh_ticket_stats(event: dict) -> None:
+    if not _STATS_TABLE:
+        return
+    if event.get("source") == "dashboard":
+        campaign_id = str(event.get("campaignId", ""))
+        accounts = {str(r.get("accountId", "")) for r in event.get("resources", []) or []
+                    if isinstance(r, dict)}
+        accounts.add(str(event.get("affectedAccount", "")))
+    else:
+        records = event.get("Records") or []
+        if not records:
+            return
+        try:
+            body = json.loads(records[0].get("body", "") or "{}")
+            payload = json.loads(body["Message"]) if "Message" in body else body
+        except (ValueError, TypeError, KeyError):
+            return
+        ev = payload.get("event", {}) or {}
+        campaign_id = str(ev.get("campaignId", ""))
+        accounts = {str(r.get("accountId", "")) for r in payload.get("resources", []) or []
+                    if isinstance(r, dict)}
+        accounts.add(str(ev.get("affectedAccount", "")))
+    if not campaign_id:
+        return
+    stats_table = _dynamodb.Table(_STATS_TABLE)
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for acct in sorted(a for a in accounts if a):
+        campaign_stats.recount_account(_resources_table, stats_table, campaign_id, acct, now)
+
+
+def _handle(event: dict, context: Any) -> dict:
     """JIRA-specific Lambda handler logic.
 
     Called by handler.lambda_handler. Handles SQS/SNS parsing,
