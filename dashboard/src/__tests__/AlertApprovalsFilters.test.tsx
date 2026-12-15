@@ -63,6 +63,8 @@ describe('AlertApprovals filters', () => {
     const marks = Array.from(document.querySelectorAll('mark')).map(m => m.textContent);
     expect(marks).toContain('PLANNED_LIFECYCLE_EVENT');
     expect(marks).toContain('ACM');
+    // The chosen service is highlighted in the code as well as the service line.
+    expect(marks.filter(m => m === 'ACM').length).toBe(2);
     expect(screen.getByText('(1 of 4)')).toBeTruthy();
 
     fireEvent.click(screen.getByText('Clear filters'));

@@ -192,7 +192,7 @@ export default function AlertApprovals({ isAdmin, notify }: Props) {
   const kindOptions = optionsOf(inService.map(eventKind), humanise);
   const pick = (opts: SelectProps.Option[], v: string) => opts.find(o => o.value === v) || ALL;
   const filtered = !!(service || kind || filter);
-  const codeTerms = [kind, filter].filter(Boolean);
+  const codeTerms = [service, kind, filter].filter(Boolean);
   const serviceTerms = [service, filter].filter(Boolean);
   const pending = (data.types || []).filter((t: AlertType) => whitelist && !t.approved).length;
 
