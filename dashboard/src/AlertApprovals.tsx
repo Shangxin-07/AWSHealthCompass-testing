@@ -8,9 +8,7 @@ import Box from '@cloudscape-design/components/box';
 import Alert from '@cloudscape-design/components/alert';
 import Toggle from '@cloudscape-design/components/toggle';
 import Modal from '@cloudscape-design/components/modal';
-import TextFilter from '@cloudscape-design/components/text-filter';
-import Select, { type SelectProps } from '@cloudscape-design/components/select';
-import FormField from '@cloudscape-design/components/form-field';
+import { Highlight, TypeFilterBar, useTypeFilters } from './typeFilters';
 import StatusIndicator from '@cloudscape-design/components/status-indicator';
 import { apiFetch } from './api';
 import { serverErrorMessage } from './errors';
@@ -44,66 +42,8 @@ export function approvalLabel(t: AlertType, whitelist: boolean): { type: 'succes
   return { type: 'pending', text: 'Pending approval' };
 }
 
-/** The event part of a type code: AWS_ACM_RENEWAL_STATE_CHANGE -> RENEWAL_STATE_CHANGE. */
-export function eventKind(t: Pick<AlertType, 'eventTypeCode' | 'service'>): string {
-  const code = t.eventTypeCode || '';
-  const prefix = `AWS_${(t.service || '').toUpperCase()}_`;
-  if (t.service && code.startsWith(prefix)) return code.slice(prefix.length);
-  return code.replace(/^AWS_/, '');
-}
-
-/** PLANNED_LIFECYCLE_EVENT -> "Planned lifecycle event". */
-export function humanise(kind: string): string {
-  const s = kind.toLowerCase().replace(/_/g, ' ');
-  return s.charAt(0).toUpperCase() + s.slice(1);
-}
-
-/** Merged [start, end) ranges of every case-insensitive match of the terms in text. */
-export function matchRanges(text: string, terms: string[]): [number, number][] {
-  const lower = text.toLowerCase();
-  const ranges: [number, number][] = [];
-  for (const term of terms) {
-    const q = term.toLowerCase();
-    if (!q) continue;
-    for (let i = lower.indexOf(q); i !== -1; i = lower.indexOf(q, i + q.length)) ranges.push([i, i + q.length]);
-  }
-  ranges.sort((a, b) => a[0] - b[0]);
-  const merged: [number, number][] = [];
-  for (const r of ranges) {
-    const last = merged[merged.length - 1];
-    if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]);
-    else merged.push([r[0], r[1]]);
-  }
-  return merged;
-}
-
-const MARK_STYLE: React.CSSProperties = { background: '#fff3b0', color: 'inherit', padding: 0, borderRadius: 2 };
-
-/** Text with the parts matching the active filters highlighted. */
-export function Highlight({ text, terms }: { text: string; terms: string[] }) {
-  const ranges = matchRanges(text, terms);
-  if (!ranges.length) return <>{text}</>;
-  const out: React.ReactNode[] = [];
-  let at = 0;
-  ranges.forEach(([a, b], i) => {
-    if (a > at) out.push(text.slice(at, a));
-    out.push(<mark key={i} style={MARK_STYLE}>{text.slice(a, b)}</mark>);
-    at = b;
-  });
-  if (at < text.length) out.push(text.slice(at));
-  return <>{out}</>;
-}
-
-const ALL: SelectProps.Option = { value: '', label: 'All' };
-
-/** Options with a count of matching types, sorted by label, "All" first. */
-function optionsOf(values: string[], label: (v: string) => string): SelectProps.Option[] {
-  const counts = new Map<string, number>();
-  values.forEach(v => counts.set(v, (counts.get(v) || 0) + 1));
-  const opts = [...counts.entries()].sort((a, b) => label(a[0]).localeCompare(label(b[0])))
-    .map(([v, n]) => ({ value: v, label: label(v), description: `${n} alert type${n === 1 ? '' : 's'}` }));
-  return [{ ...ALL, description: `${values.length} alert type${values.length === 1 ? '' : 's'}` }, ...opts];
-}
+// Filter helpers moved to typeFilters.tsx; re-exported for existing imports.
+export { eventKind, humanise, matchRanges, Highlight } from './typeFilters';
 
 // Cloudscape has no "danger" button variant, so colour Revoke red by hand
 // to set it apart from Approve and Send now.
@@ -120,11 +60,10 @@ export default function AlertApprovals({ isAdmin, notify }: Props) {
   const [data, setData] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [filter, setFilter] = useState('');
-  const [service, setService] = useState('');
-  const [kind, setKind] = useState('');
   const [confirmWhitelist, setConfirmWhitelist] = useState<boolean | null>(null);
   const [sendPreview, setSendPreview] = useState<{ type: AlertType; campaigns: number; tickets: number } | null>(null);
+
+  const f = useTypeFilters<AlertType>(data?.types || []);
 
   const load = useCallback(async () => {
     try { setData(await apiFetch('/alerts')); setError(null); }
@@ -181,19 +120,7 @@ export default function AlertApprovals({ isAdmin, notify }: Props) {
   if (!data) return <StatusIndicator type="loading">Loading alert types…</StatusIndicator>;
 
   const whitelist: boolean = data.whitelistEnabled;
-  const q = filter.toLowerCase();
-  const all: AlertType[] = data.types || [];
-  const inService = all.filter(t => !service || t.service === service);
-  const items: AlertType[] = inService.filter((t: AlertType) =>
-    (!kind || eventKind(t) === kind)
-    && (!q || t.eventTypeCode.toLowerCase().includes(q) || t.service.toLowerCase().includes(q)));
-  const serviceOptions = optionsOf(all.map(t => t.service), v => v);
-  // Event choices follow the chosen service, so every option has results.
-  const kindOptions = optionsOf(inService.map(eventKind), humanise);
-  const pick = (opts: SelectProps.Option[], v: string) => opts.find(o => o.value === v) || ALL;
-  const filtered = !!(service || kind || filter);
-  const codeTerms = [service, kind, filter].filter(Boolean);
-  const serviceTerms = [service, filter].filter(Boolean);
+  const items = f.items;
   const pending = (data.types || []).filter((t: AlertType) => whitelist && !t.approved).length;
 
   return (
@@ -218,39 +145,17 @@ export default function AlertApprovals({ isAdmin, notify }: Props) {
       </Container>
 
       <Table
-        header={<Header variant="h2" counter={filtered ? `(${items.length} of ${all.length})` : `(${items.length})`}
+        header={<Header variant="h2" counter={f.counter}
           actions={<Button iconName="refresh" onClick={load}>Refresh</Button>}
           description="Alert types seen so far. Approving affects new events; use Send now for campaigns already recorded.">
           Alert types</Header>}
-        filter={
-          <SpaceBetween size="s">
-            <SpaceBetween direction="horizontal" size="s" alignItems="end">
-              <FormField label="Service">
-                <Select selectedOption={pick(serviceOptions, service)} options={serviceOptions}
-                  filteringType="auto" ariaLabel="Filter by service"
-                  onChange={({ detail }) => {
-                    const v = detail.selectedOption.value || '';
-                    setService(v);
-                    // Drop an event choice the new service doesn't have.
-                    if (kind && !all.some(t => (!v || t.service === v) && eventKind(t) === kind)) setKind('');
-                  }} />
-              </FormField>
-              <FormField label="Event">
-                <Select selectedOption={pick(kindOptions, kind)} options={kindOptions}
-                  filteringType="auto" ariaLabel="Filter by event"
-                  onChange={({ detail }) => setKind(detail.selectedOption.value || '')} />
-              </FormField>
-              {filtered && <Button variant="link" onClick={() => { setService(''); setKind(''); setFilter(''); }}>Clear filters</Button>}
-            </SpaceBetween>
-            <TextFilter filteringText={filter} filteringPlaceholder="Filter by service or event type"
-              onChange={({ detail }) => setFilter(detail.filteringText)} />
-          </SpaceBetween>}
+        filter={<TypeFilterBar f={f} noun="alert type" placeholder="Filter by service or event type" />}
         items={items}
         trackBy={t => `${t.eventTypeCode}|${t.eventTypeCategory}`}
         columnDefinitions={[
           { id: 'type', header: 'Alert type', cell: t => <>
-            <Box fontWeight="bold"><Highlight text={t.eventTypeCode} terms={codeTerms} /></Box>
-            <Box variant="small"><Highlight text={t.service} terms={serviceTerms} /> · {CATEGORY[t.eventTypeCategory] || t.eventTypeCategory}</Box>
+            <Box fontWeight="bold"><Highlight text={t.eventTypeCode} terms={f.codeTerms} /></Box>
+            <Box variant="small"><Highlight text={t.service} terms={f.serviceTerms} /> · {CATEGORY[t.eventTypeCategory] || t.eventTypeCategory}</Box>
           </> },
           { id: 'status', header: 'Status', cell: t => { const s = approvalLabel(t, whitelist); return <StatusIndicator type={s.type}>{s.text}</StatusIndicator>; } },
           { id: 'campaigns', header: 'Campaigns', cell: t => t.heldBack ? `${t.campaigns} (${t.heldBack} held back)` : t.campaigns },
@@ -273,7 +178,7 @@ export default function AlertApprovals({ isAdmin, notify }: Props) {
             </SpaceBetween>
             </div>) },
         ]}
-        empty={<Box textAlign="center">{filtered ? 'No alert types match these filters.' : 'No alerts recorded yet.'}</Box>}
+        empty={<Box textAlign="center">{f.active ? 'No alert types match these filters.' : 'No alerts recorded yet.'}</Box>}
       />
 
       <Modal visible={confirmWhitelist !== null} onDismiss={() => setConfirmWhitelist(null)}
