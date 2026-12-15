@@ -114,7 +114,11 @@ export function useTypeFilters<T extends Typed>(all: T[], text: (t: T) => (strin
 export type TypeFilters = ReturnType<typeof useTypeFilters<any>>;
 
 /** Service + Event dropdowns above the text filter. */
-export function TypeFilterBar({ f, noun, placeholder }: { f: TypeFilters; noun: string; placeholder: string }) {
+export function TypeFilterBar({ f, noun, placeholder, extra }: {
+  f: TypeFilters; noun: string; placeholder: string;
+  /** Controls shown beside the text filter (e.g. a page-size select). */
+  extra?: React.ReactNode;
+}) {
   const serviceOptions = optionsOf(f.all.map(t => t.service), v => v, noun);
   // Event choices follow the chosen service, so every option has results.
   const kindOptions = optionsOf(f.inService.map(eventKind), humanise, noun);
@@ -134,8 +138,16 @@ export function TypeFilterBar({ f, noun, placeholder }: { f: TypeFilters; noun: 
         </FormField>
         {f.active && <Button variant="link" onClick={f.clear}>Clear filters</Button>}
       </SpaceBetween>
-      <TextFilter filteringText={f.filter} filteringPlaceholder={placeholder}
-        onChange={({ detail }) => f.setFilter(detail.filteringText)} />
+      {extra ? (
+        <SpaceBetween direction="horizontal" size="xs" alignItems="center">
+          <TextFilter filteringText={f.filter} filteringPlaceholder={placeholder}
+            onChange={({ detail }) => f.setFilter(detail.filteringText)} />
+          {extra}
+        </SpaceBetween>
+      ) : (
+        <TextFilter filteringText={f.filter} filteringPlaceholder={placeholder}
+          onChange={({ detail }) => f.setFilter(detail.filteringText)} />
+      )}
     </SpaceBetween>
   );
 }

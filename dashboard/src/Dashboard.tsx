@@ -3,7 +3,6 @@ import Table from '@cloudscape-design/components/table';
 import Header from '@cloudscape-design/components/header';
 import SpaceBetween from '@cloudscape-design/components/space-between';
 import Box from '@cloudscape-design/components/box';
-import TextFilter from '@cloudscape-design/components/text-filter';
 import Pagination from '@cloudscape-design/components/pagination';
 import SplitPanel from '@cloudscape-design/components/split-panel';
 import ColumnLayout from '@cloudscape-design/components/column-layout';
@@ -13,6 +12,7 @@ import Badge from '@cloudscape-design/components/badge';
 import Button from '@cloudscape-design/components/button';
 import Select from '@cloudscape-design/components/select';
 import { PAGE_SIZES, loadPageSize, savePageSize } from './pageSize';
+import { Highlight, TypeFilterBar, useTypeFilters } from './typeFilters';
 import SystemStatus from './SystemStatus';
 import { accountLabel, TicketLink, ticketsSummary } from './uiHelpers';
 import ProgressBar from '@cloudscape-design/components/progress-bar';
@@ -44,8 +44,10 @@ export function groupsToBreakdown(data: any): Record<string, GroupData> {
 
 export default function Dashboard({ campaigns, config, onRefresh, notify, onNavigate, onSync, onSplitPanelChange }: Props) {
   const labels = usePlatformLabels();
-  const [filter, setFilter] = useState('');
   const [page, setPage] = useState(1);
+  // Same Service / Event / text filters as Alert Approvals and Campaigns.
+  const f = useTypeFilters<Campaign>(campaigns, c => [formatTitle(c), c.title, c.deprecatedVersion]);
+  useEffect(() => { setPage(1); }, [f.service, f.kind, f.filter]);
   const [selected, setSelected] = useState<Campaign | null>(null);
   const [detail, setDetail] = useState<Campaign | null>(null);
   const [showCreate, setShowCreate] = useState(false);
@@ -157,10 +159,7 @@ export default function Dashboard({ campaigns, config, onRefresh, notify, onNavi
     }
   }, [selected, detail, resources, breakdown, resourcesLoading, breakdownLoading, resourcesError, breakdownError, resourcesNext, resourcesTotal, loadingMore]);
 
-  const filtered = campaigns.filter(c => {
-    const q = filter.toLowerCase();
-    return !q || c.title?.toLowerCase().includes(q) || c.service?.toLowerCase().includes(q) || c.eventTypeCode?.toLowerCase().includes(q);
-  });
+  const filtered = f.items;
   const paged = filtered.slice((page - 1) * pageSize, page * pageSize);
 
   const loadDetail = async (c: Campaign) => {
@@ -280,14 +279,13 @@ export default function Dashboard({ campaigns, config, onRefresh, notify, onNavi
       </ColumnLayout>
 
       <Table
-        header={<Header counter={`(${filtered.length})`}>Health Events</Header>}
+        header={<Header counter={f.counter}>Health Events</Header>}
         items={paged}
         onSelectionChange={({ detail: d }) => d.selectedItems[0] && loadDetail(d.selectedItems[0])}
         selectionType="single"
         selectedItems={selected ? [selected] : []}
         filter={
-          <SpaceBetween direction="horizontal" size="xs" alignItems="center">
-            <TextFilter filteringText={filter} onChange={({ detail: d }) => { setFilter(d.filteringText); setPage(1); }} />
+          <TypeFilterBar f={f} noun="event" placeholder="Filter by event, service or event type" extra={
             <Select
               ariaLabel="Events per page"
               selectedOption={{ value: String(pageSize), label: `${pageSize} per page` }}
@@ -296,13 +294,15 @@ export default function Dashboard({ campaigns, config, onRefresh, notify, onNavi
                 const n = Number(d.selectedOption.value);
                 setPageSize(n); savePageSize(PAGE_SIZE_KEY, n); setPage(1);
               }}
-            />
-          </SpaceBetween>
+            />} />
         }
         pagination={<Pagination currentPageIndex={page} pagesCount={Math.ceil(filtered.length / pageSize)} onChange={({ detail: d }) => setPage(d.currentPageIndex)} />}
         columnDefinitions={[
-          { id: 'title', header: 'Event', cell: c => <>{formatTitle(c)} {c.ticketedResources > 0 && <Badge color="blue">Campaign</Badge>}</>, sortingField: 'title' },
-          { id: 'service', header: 'Service', cell: c => c.service, sortingField: 'service' },
+          { id: 'title', header: 'Event', sortingField: 'title', cell: c => <>
+            <Box><Highlight text={formatTitle(c)} terms={f.codeTerms} /> {c.ticketedResources > 0 && <Badge color="blue">Campaign</Badge>}</Box>
+            {c.eventTypeCode && <Box variant="small" color="text-body-secondary"><Highlight text={c.eventTypeCode} terms={f.codeTerms} /></Box>}
+          </> },
+          { id: 'service', header: 'Service', cell: c => <Highlight text={c.service} terms={f.serviceTerms} />, sortingField: 'service' },
           { id: 'type', header: 'Type', cell: c => c.hasResources ? 'Resource-level' : 'Account-level' },
           // Resources (AWS Health) and tickets (ITSM) progress separately: a campaign can be
           // complete in the ITSM while Health still reports its resources pending.
@@ -313,7 +313,7 @@ export default function Dashboard({ campaigns, config, onRefresh, notify, onNavi
             ? <StatusIndicator type="warning">Required</StatusIndicator>
             : <StatusIndicator type="info">May be required</StatusIndicator> },
         ]}
-        empty={<Box textAlign="center" color="inherit"><b>No events</b><Box padding={{bottom:'s'}}>No Health events ingested yet.</Box><Button onClick={onSync}>Sync Now</Button></Box>}
+        empty={f.active ? <Box textAlign="center" color="inherit"><b>No events match these filters</b></Box> : <Box textAlign="center" color="inherit"><b>No events</b><Box padding={{bottom:'s'}}>No Health events ingested yet.</Box><Button onClick={onSync}>Sync Now</Button></Box>}
       />
 
       {showCreate && detail && (
