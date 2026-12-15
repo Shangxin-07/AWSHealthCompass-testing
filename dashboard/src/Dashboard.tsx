@@ -12,7 +12,29 @@ import Badge from '@cloudscape-design/components/badge';
 import Button from '@cloudscape-design/components/button';
 import Select from '@cloudscape-design/components/select';
 import { PAGE_SIZES, loadPageSize, savePageSize } from './pageSize';
-import { Highlight, TypeFilterBar, useTypeFilters } from './typeFilters';
+import { FilterTile, Highlight, TypeFilterBar, useTypeFilters, type QuickFilter } from './typeFilters';
+import { byDate, byText, useSort } from './useSort';
+
+const isCritical = (c: Campaign) => daysLeft(c.deadline) <= 30 && daysLeft(c.deadline) >= 0;
+/** "Show" filter; the summary tiles set it too. */
+export const EVENT_QUICK: QuickFilter<Campaign> = {
+  label: 'Show',
+  options: [
+    { value: 'active', label: 'Active' },
+    { value: 'critical', label: 'Critical (<30d)' },
+    { value: 'pending', label: 'With pending resources' },
+    { value: 'ticketed', label: 'Campaigns with tickets' },
+  ],
+  test: (c, v) => v === 'active' ? c.status === 'active'
+    : v === 'critical' ? isCritical(c)
+    : v === 'pending' ? c.totalResources - c.resolvedResources > 0
+    : v === 'ticketed' ? c.ticketedResources > 0 : true,
+};
+const EVENT_SORT = {
+  title: byText<Campaign>(c => formatTitle(c)),
+  service: byText<Campaign>(c => c.service),
+  deadline: byDate<Campaign>(c => c.deadline),
+};
 import SystemStatus from './SystemStatus';
 import { accountLabel, TicketLink, ticketsSummary } from './uiHelpers';
 import ProgressBar from '@cloudscape-design/components/progress-bar';
@@ -46,8 +68,10 @@ export default function Dashboard({ campaigns, config, onRefresh, notify, onNavi
   const labels = usePlatformLabels();
   const [page, setPage] = useState(1);
   // Same Service / Event / text filters as Alert Approvals and Campaigns.
-  const f = useTypeFilters<Campaign>(campaigns, c => [formatTitle(c), c.title, c.deprecatedVersion]);
-  useEffect(() => { setPage(1); }, [f.service, f.kind, f.filter]);
+  const f = useTypeFilters<Campaign>(campaigns, c => [formatTitle(c), c.title, c.deprecatedVersion], EVENT_QUICK);
+  const sort = useSort(f.items, EVENT_SORT);
+  useEffect(() => { setPage(1); }, [f.service, f.kind, f.filter, f.quick, sort.tableProps.sortingColumn?.sortingField, sort.tableProps.sortingDescending]);
+  const tile = (v: string) => ({ active: f.quick === v, onClick: () => f.setQuick(f.quick === v ? '' : v) });
   const [selected, setSelected] = useState<Campaign | null>(null);
   const [detail, setDetail] = useState<Campaign | null>(null);
   const [showCreate, setShowCreate] = useState(false);
@@ -159,7 +183,7 @@ export default function Dashboard({ campaigns, config, onRefresh, notify, onNavi
     }
   }, [selected, detail, resources, breakdown, resourcesLoading, breakdownLoading, resourcesError, breakdownError, resourcesNext, resourcesTotal, loadingMore]);
 
-  const filtered = f.items;
+  const filtered = sort.sorted;
   const paged = filtered.slice((page - 1) * pageSize, page * pageSize);
 
   const loadDetail = async (c: Campaign) => {
@@ -205,7 +229,7 @@ export default function Dashboard({ campaigns, config, onRefresh, notify, onNavi
   };
 
   const active = campaigns.filter(c => c.status === 'active').length;
-  const critical = campaigns.filter(c => daysLeft(c.deadline) <= 30 && daysLeft(c.deadline) >= 0).length;
+  const critical = campaigns.filter(isCritical).length;
   const pendingRes = campaigns.reduce((s, c) => s + c.totalResources - c.resolvedResources, 0);
   // Campaigns that have at least one ticket (any status), not campaign state.
   const withTickets = campaigns.filter(c => c.ticketedResources > 0).length;
@@ -255,10 +279,10 @@ export default function Dashboard({ campaigns, config, onRefresh, notify, onNavi
       )}
 
       <ColumnLayout columns={4} variant="text-grid">
-        <Container><Box variant="awsui-key-label">Active Events</Box><Box variant="awsui-value-large">{active}</Box></Container>
-        <Container><Box variant="awsui-key-label">Critical (&lt;30d)</Box><Box variant="awsui-value-large">{critical}</Box></Container>
-        <Container><Box variant="awsui-key-label">Pending Resources</Box><Box variant="awsui-value-large">{pendingRes}</Box></Container>
-        <Container><Box variant="awsui-key-label">Campaigns with Tickets</Box><Box variant="awsui-value-large">{withTickets}</Box></Container>
+        <FilterTile label="Active Events" value={active} {...tile('active')} />
+        <FilterTile label="Critical (<30d)" value={critical} {...tile('critical')} />
+        <FilterTile label="Pending Resources" value={pendingRes} {...tile('pending')} />
+        <FilterTile label="Campaigns with Tickets" value={withTickets} {...tile('ticketed')} />
         {orphanStatus.orphanCount > 0 && (
           <Container>
             <Box variant="awsui-key-label" color={orphanStatus.thresholdExceeded ? 'text-status-error' : undefined}>
@@ -281,6 +305,7 @@ export default function Dashboard({ campaigns, config, onRefresh, notify, onNavi
       <Table
         header={<Header counter={f.counter}>Health Events</Header>}
         items={paged}
+        {...sort.tableProps}
         onSelectionChange={({ detail: d }) => d.selectedItems[0] && loadDetail(d.selectedItems[0])}
         selectionType="single"
         selectedItems={selected ? [selected] : []}

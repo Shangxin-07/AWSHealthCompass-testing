@@ -20,6 +20,21 @@ const TYPES = [
 ];
 const list = { whitelistEnabled: true, mode: 'custom', rulesUsed: 0, ruleLimit: 100, types: TYPES };
 
+/** A filter dropdown by its form-field label (pages have several selects). */
+const selectByLabel = (label: string) => {
+  const w = createWrapper(document.body);
+  const ff = w.findAllFormFields().find(x => x.findLabel()?.getElement().textContent === label);
+  const s = ff?.findControl()?.findSelect();
+  if (s) return s;
+  // Unlabelled selects (e.g. page size) by aria-label.
+  const el = document.querySelector(`[aria-label^="${label}"]`);
+  const sel = w.findAllSelects().find(x => el && x.getElement().contains(el));
+  if (!sel) throw new Error(`no select labelled ${label}`);
+  return sel;
+};
+const svcSel = () => selectByLabel('Service');
+const evtSel = () => selectByLabel('Event');
+
 describe('alert type helpers', () => {
   it('takes the event part of the code', () => {
     expect(eventKind(TYPES[0])).toBe('RENEWAL_STATE_CHANGE');
@@ -45,9 +60,7 @@ describe('AlertApprovals filters', () => {
     await screen.findByText('Alert types');
     await waitFor(() => expect(rows()).toBe(4));
 
-    const selects = createWrapper(document.body).findAllSelects();
-    expect(selects.length).toBe(2);
-    const [svc, evt] = selects;
+    const [svc, evt] = [svcSel(), evtSel()];
 
     svc.openDropdown();
     svc.selectOptionByValue('ACM');
@@ -75,7 +88,7 @@ describe('AlertApprovals filters', () => {
   it('event filter works across services and keeps the text filter', async () => {
     render(<AlertApprovals isAdmin={false} notify={vi.fn()} />);
     await waitFor(() => expect(rows()).toBe(4));
-    const [, evt] = createWrapper(document.body).findAllSelects();
+    const evt = evtSel();
     evt.openDropdown();
     evt.selectOptionByValue('PLANNED_LIFECYCLE_EVENT');
     await waitFor(() => expect(rows()).toBe(2));            // ACM + LAMBDA
@@ -89,7 +102,7 @@ describe('AlertApprovals filters', () => {
   it('drops an event choice the new service does not have', async () => {
     render(<AlertApprovals isAdmin={false} notify={vi.fn()} />);
     await waitFor(() => expect(rows()).toBe(4));
-    const [svc, evt] = createWrapper(document.body).findAllSelects();
+    const [svc, evt] = [svcSel(), evtSel()];
     evt.openDropdown();
     evt.selectOptionByValue('RENEWAL_STATE_CHANGE');
     await waitFor(() => expect(rows()).toBe(1));

@@ -4,7 +4,7 @@ vi.mock('../config', () => ({
   getConfig: () => ({ userPoolId: 'p', clientId: 'client1', apiUrl: '', region: 'ap-southeast-2',
     cognitoDomain: 'https://healthcompass-curtin.auth.ap-southeast-2.amazoncognito.com', ssoProvider: 'Entra' }),
 }));
-import { buildAuthorizeUrl, completeSso, friendlyError, pkceChallenge, ssoEnabled, logoutUrl } from '../sso';
+import { buildAuthorizeUrl, completeSso, friendlyError, pkceChallenge, ssoEnabled, logoutUrl, takeReturnHash } from '../sso';
 
 const setUrl = (path: string) => window.history.replaceState(null, '', path);
 
@@ -29,6 +29,21 @@ describe('sso', () => {
     const pending = JSON.parse(sessionStorage.getItem('compass.sso.pending')!);
     expect(u.searchParams.get('state')).toBe(pending.state);
     expect(await pkceChallenge(pending.verifier)).toBe(u.searchParams.get('code_challenge'));
+  });
+
+  it('brings a shared link (page + filters) back after the round trip, once', async () => {
+    setUrl('/#/campaigns?service=ACM&show=atRisk');
+    await buildAuthorizeUrl();
+    expect(takeReturnHash()).toBe('#/campaigns?service=ACM&show=atRisk');
+    expect(takeReturnHash()).toBe('');
+  });
+
+  it('never returns to anything but an in-app page link', async () => {
+    setUrl('/#//evil.example.com');
+    await buildAuthorizeUrl();
+    expect(takeReturnHash()).toBe('');
+    sessionStorage.setItem('compass.sso.return', 'https://evil.example.com/');
+    expect(takeReturnHash()).toBe('');
   });
 
   it('exchanges the code with the stored verifier', async () => {
