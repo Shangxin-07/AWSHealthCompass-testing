@@ -9,7 +9,7 @@ import {
   CognitoRefreshToken,
 } from 'amazon-cognito-identity-js';
 import { getConfig } from './config';
-import { completeSso, isCallback, logoutUrl, ssoEnabled, startSso } from './sso';
+import { completeSso, isCallback, logoutUrl, ssoEnabled, startSso, takeReturnHash } from './sso';
 
 // Lazy singleton — only created after loadConfig() has completed (called from main.tsx)
 let _userPool: CognitoUserPool | null = null;
@@ -157,7 +157,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         scheduleRefresh(session);
       }).catch((e: Error) => setSsoError(e.message))
         .finally(() => {
-          window.history.replaceState(null, '', '/');
+          window.history.replaceState(null, '', `/${takeReturnHash()}`);
           setIsLoading(false);
         });
       return () => { if (refreshTimer.current) clearTimeout(refreshTimer.current); };

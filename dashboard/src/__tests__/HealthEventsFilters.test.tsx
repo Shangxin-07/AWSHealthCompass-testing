@@ -29,6 +29,21 @@ function renderPage() {
     onNavigate={vi.fn()} onSync={vi.fn()} onSplitPanelChange={vi.fn()} />);
 }
 
+/** A filter dropdown by its form-field label (pages have several selects). */
+const selectByLabel = (label: string) => {
+  const w = createWrapper(document.body);
+  const ff = w.findAllFormFields().find(x => x.findLabel()?.getElement().textContent === label);
+  const s = ff?.findControl()?.findSelect();
+  if (s) return s;
+  // Unlabelled selects (e.g. page size) by aria-label.
+  const el = document.querySelector(`[aria-label^="${label}"]`);
+  const sel = w.findAllSelects().find(x => el && x.getElement().contains(el));
+  if (!sel) throw new Error(`no select labelled ${label}`);
+  return sel;
+};
+const svcSel = () => selectByLabel('Service');
+const evtSel = () => selectByLabel('Event');
+
 describe('Health Events filters', () => {
   beforeEach(() => localStorage.clear());
 
@@ -36,8 +51,7 @@ describe('Health Events filters', () => {
     renderPage();
     await waitFor(() => expect(rows()).toBe(10));                 // first page of 15
     expect(screen.getByText('(15)')).toBeTruthy();
-    const all = createWrapper(document.body).findAllSelects();
-    const [svc, evt, size] = all.slice(-3);
+    const [svc, evt, size] = [svcSel(), evtSel(), createWrapper(document.body).findAllSelects().find(x => /per page/.test(x.findTrigger().getElement().textContent || ''))!];
     expect(size.findTrigger().getElement().textContent).toMatch(/10 per page/);
 
     // Go to page 2, then filter: back to page 1.

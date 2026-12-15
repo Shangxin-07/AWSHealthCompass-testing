@@ -15,7 +15,27 @@ import { formatTitle, formatDays, daysLeft } from './types';
 import { apiFetch } from './api';
 import { usePlatformLabels } from './PlatformContext';
 import { accountLabel, TicketLink, ticketsSummary } from './uiHelpers';
-import { Highlight, TypeFilterBar, useTypeFilters } from './typeFilters';
+import { FilterTile, Highlight, TypeFilterBar, useTypeFilters, type QuickFilter } from './typeFilters';
+import { byDate, byText, useSort } from './useSort';
+
+const atRisk = (c: Campaign) => daysLeft(c.deadline) <= 30 && daysLeft(c.deadline) >= 0;
+/** "Show" filter; the summary tiles set it too. */
+export const CAMPAIGN_QUICK: QuickFilter<Campaign> = {
+  label: 'Show',
+  options: [
+    { value: 'ticketed', label: 'With tickets' },
+    { value: 'closed', label: 'With closed tickets' },
+    { value: 'atRisk', label: 'At risk (<30d)' },
+  ],
+  test: (c, v) => v === 'ticketed' ? c.ticketedResources > 0
+    : v === 'closed' ? (c.ticketsClosedResources || 0) > 0
+    : v === 'atRisk' ? atRisk(c) : true,
+};
+const CAMPAIGN_SORT = {
+  title: byText<Campaign>(c => formatTitle(c)),
+  service: byText<Campaign>(c => c.service),
+  deadline: byDate<Campaign>(c => c.deadline),
+};
 
 interface Props { campaigns: Campaign[]; config: OnboardingConfig | null; onRefresh: () => void; notify: (t: string, m: string) => void; onSync?: () => void; onSplitPanelChange: (panel: React.ReactNode) => void; }
 
@@ -25,7 +45,9 @@ export default function Campaigns({ campaigns, config, onRefresh, notify, onSync
   const [selected, setSelected] = useState<Campaign | null>(null);
   const [detail, setDetail] = useState<Campaign | null>(null);
   // Same Service / Event / text filters as Alert Approvals (Campaigns view).
-  const f = useTypeFilters<Campaign>(campaigns, c => [formatTitle(c), c.title, c.deprecatedVersion]);
+  const f = useTypeFilters<Campaign>(campaigns, c => [formatTitle(c), c.title, c.deprecatedVersion], CAMPAIGN_QUICK);
+  const sort = useSort(f.items, CAMPAIGN_SORT);
+  const tile = (v: string) => ({ active: f.quick === v, onClick: () => f.setQuick(f.quick === v ? '' : v) });
 
   const loadDetail = async (c: Campaign) => {
     setSelected(c);
@@ -68,7 +90,7 @@ export default function Campaigns({ campaigns, config, onRefresh, notify, onSync
 
   const totalTicketed = campaigns.reduce((s, c) => s + c.ticketedResources, 0);
   const totalClosed = campaigns.reduce((s, c) => s + (c.ticketsClosedResources || 0), 0);
-  const atRisk = campaigns.filter(c => daysLeft(c.deadline) <= 30 && daysLeft(c.deadline) >= 0).length;
+  const atRiskCount = campaigns.filter(atRisk).length;
 
   // Per-account totals across active campaigns, from the per-account stats
   // (the campaign list has no per-account data; using affectedAccount
@@ -87,10 +109,15 @@ export default function Campaigns({ campaigns, config, onRefresh, notify, onSync
       <Header variant="h1" actions={onSync && <Button onClick={onSync} iconName="refresh">Sync</Button>}>Campaigns</Header>
 
       <ColumnLayout columns={4} variant="text-grid">
-        <Container><Box variant="awsui-key-label">Active Campaigns</Box><Box variant="awsui-value-large">{campaigns.length}</Box></Container>
-        <Container><Box variant="awsui-key-label">Tickets</Box><Box variant="awsui-value-large">{totalTicketed}</Box></Container>
-        <Container><Box variant="awsui-key-label">Tickets Closed</Box><Box variant="awsui-value-large">{totalClosed}</Box></Container>
-        <Container><Box variant="awsui-key-label">At Risk (&lt;30d)</Box><Box variant="awsui-value-large">{atRisk}</Box></Container>
+        {/* Tiles filter the Campaigns view (switching to it if needed). */}
+        <FilterTile label="Active Campaigns" value={campaigns.length} active={view === 'campaigns' && !f.quick}
+          onClick={() => { setView('campaigns'); f.setQuick(''); }} />
+        <FilterTile label="Tickets" value={totalTicketed} {...tile('ticketed')}
+          onClick={() => { setView('campaigns'); tile('ticketed').onClick(); }} />
+        <FilterTile label="Tickets Closed" value={totalClosed} {...tile('closed')}
+          onClick={() => { setView('campaigns'); tile('closed').onClick(); }} />
+        <FilterTile label="At Risk (<30d)" value={atRiskCount} {...tile('atRisk')}
+          onClick={() => { setView('campaigns'); tile('atRisk').onClick(); }} />
       </ColumnLayout>
 
       <SegmentedControl
@@ -104,7 +131,8 @@ export default function Campaigns({ campaigns, config, onRefresh, notify, onSync
 
       {view === 'campaigns' && (
         <Table
-          items={f.items}
+          items={sort.sorted}
+          {...sort.tableProps}
           header={<Header variant="h2" counter={f.counter}>Campaigns</Header>}
           filter={<TypeFilterBar f={f} noun="campaign" placeholder="Filter by campaign, service or event type" />}
           onSelectionChange={({ detail: d }) => d.selectedItems[0] && loadDetail(d.selectedItems[0])}
@@ -114,7 +142,7 @@ export default function Campaigns({ campaigns, config, onRefresh, notify, onSync
               <Box><Highlight text={formatTitle(c)} terms={f.codeTerms} /></Box>
               {c.eventTypeCode && <Box variant="small" color="text-body-secondary"><Highlight text={c.eventTypeCode} terms={f.codeTerms} /></Box>}
             </> },
-            { id: 'service', header: 'Service', cell: c => <Highlight text={c.service} terms={f.serviceTerms} /> },
+            { id: 'service', header: 'Service', sortingField: 'service', cell: c => <Highlight text={c.service} terms={f.serviceTerms} /> },
             { id: 'progress', header: 'Resources resolved', cell: c => c.hasResources
               ? <ProgressBar value={c.totalResources > 0 ? (c.resolvedResources / c.totalResources) * 100 : 0}
                   additionalInfo={`${c.resolvedResources}/${c.totalResources}`} />

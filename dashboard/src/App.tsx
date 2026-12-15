@@ -18,10 +18,26 @@ import RoutingHealth from './RoutingHealth';
 import AlertApprovals from './AlertApprovals';
 import Login from './Login';
 import { APP_NAME, APP_PHASE } from './branding';
+import { navigateTo, parseHash } from './hashRoute';
+
+const PAGES = ['dashboard', 'campaigns', 'alert-approvals', 'routing-health', 'configuration', 'testing'];
+/** The page named in the URL hash (default: dashboard). */
+export function pageFromHash(): string {
+  const p = parseHash().page;
+  return PAGES.includes(p) ? p : 'dashboard';
+}
 
 function AuthenticatedApp() {
   const { user, isAdmin, signOut, getToken } = useAuth();
-  const [page, setPage] = useState('dashboard');
+  const [page, setPage] = useState(pageFromHash);
+  // Back/Forward and plain links (e.g. <Link href="#/alert-approvals">) change the hash.
+  useEffect(() => {
+    const sync = () => { setPage(pageFromHash()); setSplitPanel(null); setSplitPanelOpen(false); };
+    window.addEventListener('popstate', sync);
+    window.addEventListener('hashchange', sync);
+    return () => { window.removeEventListener('popstate', sync); window.removeEventListener('hashchange', sync); };
+  }, []);
+  const go = (p: string) => { navigateTo(p); setPage(p); setSplitPanel(null); setSplitPanelOpen(false); };
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [config, setConfig] = useState<OnboardingConfig | null>(null);
   const [flash, setFlash] = useState<any[]>([]);
@@ -89,7 +105,7 @@ function AuthenticatedApp() {
         navigation={
           <SideNavigation
             activeHref={`#/${page}`}
-            onFollow={e => { e.preventDefault(); const p = e.detail.href.replace('#/', ''); setPage(p); setSplitPanel(null); setSplitPanelOpen(false); }}
+            onFollow={e => { e.preventDefault(); go(e.detail.href.replace('#/', '')); }}
             items={[
               { type: 'section', text: 'Health Events', items: [
                 { type: 'link', text: 'Dashboard', href: '#/dashboard' },
@@ -111,7 +127,7 @@ function AuthenticatedApp() {
         content={
           <>
             <Flashbar items={flash} />
-            {page === 'dashboard' && <Dashboard campaigns={campaigns} config={config} onRefresh={loadCampaigns} notify={notify} onNavigate={setPage} onSync={syncAll} onSplitPanelChange={onSplitPanelChange} />}
+            {page === 'dashboard' && <Dashboard campaigns={campaigns} config={config} onRefresh={loadCampaigns} notify={notify} onNavigate={go} onSync={syncAll} onSplitPanelChange={onSplitPanelChange} />}
             {page === 'campaigns' && <Campaigns campaigns={activeCampaigns} config={config} onRefresh={loadCampaigns} notify={notify} onSync={syncAll} onSplitPanelChange={onSplitPanelChange} />}
             {page === 'alert-approvals' && <AlertApprovals isAdmin={isAdmin} notify={notify} />}
             {page === 'routing-health' && <RoutingHealth isAdmin={isAdmin} />}

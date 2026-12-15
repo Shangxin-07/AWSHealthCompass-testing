@@ -9,6 +9,17 @@ import { getConfig } from './config';
 
 export const CALLBACK_PATH = '/auth/callback';
 const KEY = 'compass.sso.pending';
+const RETURN_KEY = 'compass.sso.return';
+
+/** Only an in-app page link (#/page?view-state) — never a full URL. */
+const safeReturn = (h: string) => (/^#\/[\w-]+(\?[^#]*)?$/.test(h) ? h : '');
+
+/** The page (and filters) to go back to after the SSO round trip; read once. */
+export function takeReturnHash(): string {
+  const h = sessionStorage.getItem(RETURN_KEY) || '';
+  sessionStorage.removeItem(RETURN_KEY);
+  return safeReturn(h);
+}
 
 export function ssoEnabled(): boolean {
   const c = getConfig();
@@ -37,6 +48,9 @@ export async function buildAuthorizeUrl(): Promise<string> {
   const state = randomString(16);
   const verifier = randomString(48);
   sessionStorage.setItem(KEY, JSON.stringify({ state, verifier }));
+  // Keep a shared link's page and filters across the Entra round trip.
+  const back = safeReturn(window.location.hash);
+  if (back) sessionStorage.setItem(RETURN_KEY, back); else sessionStorage.removeItem(RETURN_KEY);
   const q = new URLSearchParams({
     identity_provider: ssoProvider!, response_type: 'code', client_id: clientId,
     redirect_uri: redirectUri(), scope: 'openid email profile', state,

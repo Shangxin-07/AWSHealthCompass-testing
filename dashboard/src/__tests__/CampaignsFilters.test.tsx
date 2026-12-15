@@ -30,6 +30,21 @@ function renderPage() {
   render(<Campaigns campaigns={CAMPAIGNS} config={null} onRefresh={vi.fn()} notify={vi.fn()} onSplitPanelChange={vi.fn()} />);
 }
 
+/** A filter dropdown by its form-field label (pages have several selects). */
+const selectByLabel = (label: string) => {
+  const w = createWrapper(document.body);
+  const ff = w.findAllFormFields().find(x => x.findLabel()?.getElement().textContent === label);
+  const s = ff?.findControl()?.findSelect();
+  if (s) return s;
+  // Unlabelled selects (e.g. page size) by aria-label.
+  const el = document.querySelector(`[aria-label^="${label}"]`);
+  const sel = w.findAllSelects().find(x => el && x.getElement().contains(el));
+  if (!sel) throw new Error(`no select labelled ${label}`);
+  return sel;
+};
+const svcSel = () => selectByLabel('Service');
+const evtSel = () => selectByLabel('Event');
+
 describe('Campaigns filters', () => {
   it('underscores in a term match spaces in display titles', () => {
     expect(matchRanges('ACM RENEWAL STATE CHANGE', ['RENEWAL_STATE_CHANGE'])).toEqual([[4, 24]]);
@@ -39,7 +54,7 @@ describe('Campaigns filters', () => {
     renderPage();
     await waitFor(() => expect(rows()).toBe(4));
     expect(screen.getByText('(4)')).toBeTruthy();
-    const [svc, evt] = filterSelects();
+    const [svc, evt] = [svcSel(), evtSel()];
 
     svc.openDropdown();
     svc.selectOptionByValue('ACM');
@@ -59,7 +74,7 @@ describe('Campaigns filters', () => {
   it('event works across services; text filter matches the display title', async () => {
     renderPage();
     await waitFor(() => expect(rows()).toBe(4));
-    const [, evt] = filterSelects();
+    const evt = evtSel();
     evt.openDropdown();
     evt.selectOptionByValue('PLANNED_LIFECYCLE_EVENT');
     await waitFor(() => expect(rows()).toBe(2));     // ACM + EKS

@@ -2,12 +2,15 @@
  * Service / Event dropdowns + text filter, with matches highlighted.
  * Shared by Alert Approvals and Campaigns.
  */
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import SpaceBetween from '@cloudscape-design/components/space-between';
 import Select, { type SelectProps } from '@cloudscape-design/components/select';
 import FormField from '@cloudscape-design/components/form-field';
 import TextFilter from '@cloudscape-design/components/text-filter';
 import Button from '@cloudscape-design/components/button';
+import Container from '@cloudscape-design/components/container';
+import Box from '@cloudscape-design/components/box';
+import { hashParam, setHashParams } from './hashRoute';
 
 export interface Typed { eventTypeCode: string; service: string; }
 
@@ -82,27 +85,45 @@ function optionsOf(values: string[], label: (v: string) => string, noun: string)
   return [{ ...ALL, description: plural(values.length) }, ...opts];
 }
 
+/** A page-specific extra filter ("quick" filter): Status dropdown, summary tiles. */
+export interface QuickFilter<T> {
+  label: string;
+  options: { value: string; label: string }[];
+  test: (t: T, value: string) => boolean;
+}
+
 /**
- * Filter state + filtered items. `text` returns the fields the text filter
- * searches for an item (beyond service and event type code).
+ * Filter state + filtered items, kept in the URL (service, event, q, show)
+ * so filtered views survive a refresh and can be shared as links.
+ * `text` returns the fields the text filter searches for an item (beyond
+ * service and event type code).
  */
-export function useTypeFilters<T extends Typed>(all: T[], text: (t: T) => (string | undefined)[] = () => []) {
-  const [service, setService] = useState('');
-  const [kind, setKind] = useState('');
-  const [filter, setFilter] = useState('');
+export function useTypeFilters<T extends Typed>(all: T[], text: (t: T) => (string | undefined)[] = () => [],
+                                                quickFilter?: QuickFilter<T>) {
+  const [service, setService] = useState(() => hashParam('service'));
+  const [kind, setKind] = useState(() => hashParam('event'));
+  const [filter, setFilter] = useState(() => hashParam('q'));
+  const [quick, setQuick] = useState(() => {
+    const v = hashParam('show');
+    return quickFilter && quickFilter.options.some(o => o.value === v) ? v : '';
+  });
+  useEffect(() => { setHashParams({ service, event: kind, q: filter, show: quick }); }, [service, kind, filter, quick]);
+
+  const quickTest = (t: T) => !quick || !quickFilter || quickFilter.test(t, quick);
   const inService = all.filter(t => !service || t.service === service);
-  const items = inService.filter(t => (!kind || eventKind(t) === kind)
+  const items = inService.filter(t => (!kind || eventKind(t) === kind) && quickTest(t)
     && textMatches(filter, t.eventTypeCode, t.service, ...text(t)));
-  const active = !!(service || kind || filter);
+  const active = !!(service || kind || filter || quick);
   return {
-    all, items, inService, active, service, kind, filter, setFilter,
+    all, items, inService, active, service, kind, filter, setFilter, quick, setQuick, quickFilter,
+    quickCount: (v: string) => (quickFilter ? all.filter(t => !v || quickFilter.test(t, v)).length : 0),
     setService: (v: string) => {
       setService(v);
       // Drop an event choice the new service doesn't have.
       if (kind && !all.some(t => (!v || t.service === v) && eventKind(t) === kind)) setKind('');
     },
     setKind,
-    clear: () => { setService(''); setKind(''); setFilter(''); },
+    clear: () => { setService(''); setKind(''); setFilter(''); setQuick(''); },
     /** Highlight terms for event codes / titles, and for the service. */
     codeTerms: [service, kind, filter].filter(Boolean),
     serviceTerms: [service, filter].filter(Boolean),
@@ -136,6 +157,18 @@ export function TypeFilterBar({ f, noun, placeholder, extra }: {
             filteringType="auto" ariaLabel="Filter by event"
             onChange={({ detail }) => f.setKind(detail.selectedOption.value || '')} />
         </FormField>
+        {f.quickFilter && (() => {
+          const qf = f.quickFilter;
+          const plural = (n: number) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+          const opts: SelectProps.Option[] = [{ ...ALL, description: plural(f.all.length) },
+            ...qf.options.map(o => ({ value: o.value, label: o.label, description: plural(f.quickCount(o.value)) }))];
+          return (
+            <FormField label={qf.label}>
+              <Select selectedOption={pick(opts, f.quick)} options={opts} ariaLabel={`Filter by ${qf.label.toLowerCase()}`}
+                onChange={({ detail }) => f.setQuick(detail.selectedOption.value || '')} />
+            </FormField>
+          );
+        })()}
         {f.active && <Button variant="link" onClick={f.clear}>Clear filters</Button>}
       </SpaceBetween>
       {extra ? (
@@ -149,5 +182,26 @@ export function TypeFilterBar({ f, noun, placeholder, extra }: {
           onChange={({ detail }) => f.setFilter(detail.filteringText)} />
       )}
     </SpaceBetween>
+  );
+}
+
+/**
+ * A summary tile that applies a quick filter when clicked (and shows when
+ * it's the active one). Clicking the active tile clears it.
+ */
+export function FilterTile({ label, value, active, onClick, children }: {
+  label: React.ReactNode; value: React.ReactNode; active: boolean; onClick: () => void; children?: React.ReactNode;
+}) {
+  return (
+    <div role="button" tabIndex={0} aria-pressed={active} title={active ? 'Showing these below — click to show all' : 'Show these below'}
+      onClick={onClick}
+      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick(); } }}
+      style={{ cursor: 'pointer', borderRadius: 16, outline: active ? '2px solid #0972d3' : 'none', outlineOffset: 2 }}>
+      <Container>
+        <Box variant="awsui-key-label">{label}</Box>
+        <Box variant="awsui-value-large">{value}</Box>
+        {children}
+      </Container>
+    </div>
   );
 }

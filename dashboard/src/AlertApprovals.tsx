@@ -8,7 +8,7 @@ import Box from '@cloudscape-design/components/box';
 import Alert from '@cloudscape-design/components/alert';
 import Toggle from '@cloudscape-design/components/toggle';
 import Modal from '@cloudscape-design/components/modal';
-import { Highlight, TypeFilterBar, useTypeFilters } from './typeFilters';
+import { Highlight, TypeFilterBar, useTypeFilters, type QuickFilter } from './typeFilters';
 import StatusIndicator from '@cloudscape-design/components/status-indicator';
 import { apiFetch } from './api';
 import { serverErrorMessage } from './errors';
@@ -45,6 +45,19 @@ export function approvalLabel(t: AlertType, whitelist: boolean): { type: 'succes
 // Filter helpers moved to typeFilters.tsx; re-exported for existing imports.
 export { eventKind, humanise, matchRanges, Highlight } from './typeFilters';
 
+/** Status filter, matching the Status column (approvalLabel). */
+export function statusFilter(whitelist: boolean): QuickFilter<AlertType> {
+  const kind = { pending: 'pending', approved: 'success', revoked: 'stopped', auto: 'info' } as const;
+  return {
+    label: 'Status',
+    options: whitelist
+      ? [{ value: 'pending', label: 'Pending approval' }, { value: 'approved', label: 'Approved' },
+         { value: 'revoked', label: 'Revoked' }]
+      : [{ value: 'auto', label: 'Sent automatically' }],
+    test: (t, v) => approvalLabel(t, whitelist).type === kind[v as keyof typeof kind],
+  };
+}
+
 // Cloudscape has no "danger" button variant, so colour Revoke red by hand
 // to set it apart from Approve and Send now.
 const REVOKE_STYLE: ButtonProps.Style = {
@@ -63,7 +76,7 @@ export default function AlertApprovals({ isAdmin, notify }: Props) {
   const [confirmWhitelist, setConfirmWhitelist] = useState<boolean | null>(null);
   const [sendPreview, setSendPreview] = useState<{ type: AlertType; campaigns: number; tickets: number } | null>(null);
 
-  const f = useTypeFilters<AlertType>(data?.types || []);
+  const f = useTypeFilters<AlertType>(data?.types || [], () => [], statusFilter(data ? !!data.whitelistEnabled : true));
 
   const load = useCallback(async () => {
     try { setData(await apiFetch('/alerts')); setError(null); }
