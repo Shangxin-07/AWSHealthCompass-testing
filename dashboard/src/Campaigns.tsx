@@ -15,6 +15,7 @@ import { formatTitle, formatDays, daysLeft } from './types';
 import { apiFetch } from './api';
 import { usePlatformLabels } from './PlatformContext';
 import { accountLabel, TicketLink, ticketsSummary } from './uiHelpers';
+import { Highlight, TypeFilterBar, useTypeFilters } from './typeFilters';
 
 interface Props { campaigns: Campaign[]; config: OnboardingConfig | null; onRefresh: () => void; notify: (t: string, m: string) => void; onSync?: () => void; onSplitPanelChange: (panel: React.ReactNode) => void; }
 
@@ -23,6 +24,8 @@ export default function Campaigns({ campaigns, config, onRefresh, notify, onSync
   const [view, setView] = useState('campaigns');
   const [selected, setSelected] = useState<Campaign | null>(null);
   const [detail, setDetail] = useState<Campaign | null>(null);
+  // Same Service / Event / text filters as Alert Approvals (Campaigns view).
+  const f = useTypeFilters<Campaign>(campaigns, c => [formatTitle(c), c.title, c.deprecatedVersion]);
 
   const loadDetail = async (c: Campaign) => {
     setSelected(c);
@@ -101,12 +104,17 @@ export default function Campaigns({ campaigns, config, onRefresh, notify, onSync
 
       {view === 'campaigns' && (
         <Table
-          items={campaigns}
+          items={f.items}
+          header={<Header variant="h2" counter={f.counter}>Campaigns</Header>}
+          filter={<TypeFilterBar f={f} noun="campaign" placeholder="Filter by campaign, service or event type" />}
           onSelectionChange={({ detail: d }) => d.selectedItems[0] && loadDetail(d.selectedItems[0])}
           selectionType="single" selectedItems={selected ? [selected] : []}
           columnDefinitions={[
-            { id: 'title', header: 'Campaign', cell: c => formatTitle(c), sortingField: 'title' },
-            { id: 'service', header: 'Service', cell: c => c.service },
+            { id: 'title', header: 'Campaign', sortingField: 'title', cell: c => <>
+              <Box><Highlight text={formatTitle(c)} terms={f.codeTerms} /></Box>
+              {c.eventTypeCode && <Box variant="small" color="text-body-secondary"><Highlight text={c.eventTypeCode} terms={f.codeTerms} /></Box>}
+            </> },
+            { id: 'service', header: 'Service', cell: c => <Highlight text={c.service} terms={f.serviceTerms} /> },
             { id: 'progress', header: 'Resources resolved', cell: c => c.hasResources
               ? <ProgressBar value={c.totalResources > 0 ? (c.resolvedResources / c.totalResources) * 100 : 0}
                   additionalInfo={`${c.resolvedResources}/${c.totalResources}`} />
@@ -115,7 +123,9 @@ export default function Campaigns({ campaigns, config, onRefresh, notify, onSync
             { id: 'tickets', header: 'Tickets', cell: c => ticketsSummary(c.ticketsClosed ?? c.ticketsClosedResources, c.ticketsCreated ?? c.ticketedResources) },
             { id: 'deadline', header: 'Deadline', cell: c => formatDays(c.deadline), sortingField: 'deadline' },
           ]}
-          empty={<Box textAlign="center"><b>No campaigns</b><Box>Create tickets from the Health Events dashboard</Box></Box>}
+          empty={f.active
+            ? <Box textAlign="center"><b>No campaigns match these filters</b></Box>
+            : <Box textAlign="center"><b>No campaigns</b><Box>Create tickets from the Health Events dashboard</Box></Box>}
         />
       )}
 
