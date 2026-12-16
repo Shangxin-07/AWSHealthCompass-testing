@@ -211,7 +211,9 @@ def test_stats_items_skip_archived(api):
     assert len(dh._campaign_stats_items({"campaignId": "ACM:1", "statsVersion": 1}, include_archived=True)) == 2
 
 
-def test_create_tickets_skips_archived_accounts(api, monkeypatch):
+@pytest.fixture()
+def campaign(api, monkeypatch):
+    """ACM:1 with one live and one archived account's resource, ITSM routing, SNS stubbed."""
     h, dh, config = api
     monkeypatch.setenv("INTEGRATION_TOPIC_ARN", "arn:aws:sns:us-east-1:123456789012:t")
     r = boto3.resource("dynamodb", region_name="us-east-1")
@@ -224,21 +226,89 @@ def test_create_tickets_skips_archived_accounts(api, monkeypatch):
                          AttributeDefinitions=[{"AttributeName": "campaignId", "AttributeType": "S"},
                                                {"AttributeName": "trackingKey", "AttributeType": "S"}])
     camps.put_item(Item={"campaignId": "ACM:1", "service": "ACM", "eventTypeCode": "AWS_ACM_X",
-                         "status": "ACTIVE", "eventArn": "arn:aws:health:us-east-1::event/ACM/X/1"})
+                         "status": "ACTIVE", "eventArn": "arn:aws:health:us-east-1::event/ACM/X/1",
+                         "totalResourceCount": 5, "statsVersion": 1})
     for acct, key in ((LIVE, "r-live"), (GONE, "r-gone")):
         res.put_item(Item={"campaignId": "ACM:1", "trackingKey": key, "accountId": acct,
                            "entityValue": key, "healthStatus": "PENDING"})
     config.put_item(Item={"pk": "ROUTING_DEFAULT", "jira_project": "OPS", "jira_issue_type": "Task"})
     call(h.handle_archive, {"accountIds": [GONE]})
-
     sns = MagicMock()
     real_client = dh.boto3.client
     monkeypatch.setattr(dh.boto3, "client", lambda n, *a, **k: sns if n in ("sns", "s3") else real_client(n, *a, **k))
+    return h, dh, res, camps, sns
+
+
+def _create(dh):
     out = dh.handle_create_tickets({"pathParameters": {"id": "ACM:1"}, "body": json.dumps({}),
                                     "requestContext": {"authorizer": {"userId": "admin.user"}}}, None)
-    assert out["statusCode"] < 300, out["body"]
+    return out["statusCode"], json.loads(out["body"])
+
+
+def test_create_tickets_skips_archived_accounts(campaign):
+    h, dh, res, _, sns = campaign
+    code, body = _create(dh)
+    assert code < 300, body
     published = json.dumps([c.kwargs or c.args for c in sns.publish.call_args_list], default=str)
     assert "r-live" in published and "r-gone" not in published
+    gone = res.get_item(Key={"campaignId": "ACM:1", "trackingKey": "r-gone"})["Item"]
+    assert "ticketGroupKey" not in gone                       # archived rows untouched
+
+
+def test_create_tickets_refuses_when_only_archived_accounts_are_left(campaign):
+    h, dh, res, camps, sns = campaign
+    res.update_item(Key={"campaignId": "ACM:1", "trackingKey": "r-live"},
+                    UpdateExpression="SET ticketId = :t", ExpressionAttributeValues={":t": "INC1"})
+    code, body = _create(dh)
+    assert code == 400 and body["error"]["code"] == "ALL_ARCHIVED"
+    assert sns.publish.call_count == 0
+    assert "campaignStatus" not in camps.get_item(Key={"campaignId": "ACM:1"})["Item"]   # never locked
+
+
+def test_group_preview_leaves_out_archived_accounts(campaign):
+    h, dh, *_ = campaign
+    out = dh.handle_group_preview({"pathParameters": {"id": "ACM:1"}, "queryStringParameters": {"strategy": "per-account"}}, None)
+    body = json.loads(out["body"])
+    assert out["statusCode"] == 200, body
+    assert body["totalResources"] == 1 and [g["accountIds"] for g in body["groups"]] == [[LIVE]]
+    call(h.handle_restore, {"accountIds": [GONE]})
+    for acct in (LIVE, GONE):
+        aa.archive(dh._config_table(), [{"accountId": acct}], "t", aa.REASON_LEFT, NOW, override_restored=True)
+    dh._clear_archive_cache()
+    out = dh.handle_group_preview({"pathParameters": {"id": "ACM:1"}, "queryStringParameters": {"strategy": "per-account"}}, None)
+    assert out["statusCode"] == 400 and json.loads(out["body"])["error"]["code"] == "ALL_ARCHIVED"
+
+
+def test_resources_list_hides_archived_accounts(campaign):
+    h, dh, *_ = campaign
+    out = dh.handle_campaign_resources({"pathParameters": {"id": "ACM:1"}, "queryStringParameters": {}}, None)
+    body = json.loads(out["body"])
+    assert out["statusCode"] == 200, body
+    assert [r["accountId"] for r in body["resources"]] == [LIVE]
+    assert body["totalCount"] == 5 - 2                        # GONE's 2 ACM:1 resources (stats) hidden
+
+
+def test_archive_all_leaves_restored_accounts_alone(api):
+    h, _, _ = api
+    call(h.handle_archive, {"accountIds": [GONE]})
+    call(h.handle_restore, {"accountIds": [GONE]})
+    code, body = call(h.handle_archive, {"all": True})
+    assert code == 200 and body["archived"] == 1              # SUSP only
+    assert set(aa.load_archived(h.dh._config_table())) == {SUSP}
+    code, body = call(h.handle_archive, {"accountIds": [GONE]})   # its own Archive still works
+    assert body["archived"] == 1
+
+
+def test_is_archived(tables):
+    config, _ = tables
+    assert aa.is_archived(config, GONE) is False
+    aa.archive(config, [{"accountId": GONE}], "t", aa.REASON_LEFT, NOW)
+    assert aa.is_archived(config, GONE) is True
+    aa.restore(config, [GONE], "t", NOW)
+    assert aa.is_archived(config, GONE) is False
+    assert aa.is_archived(config, "not-an-account") is False
+    broken = MagicMock(**{"get_item.side_effect": ClientError({"Error": {"Code": "Throttling"}}, "GetItem")})
+    assert aa.is_archived(broken, GONE) is False             # ingestion fails open
 
 
 def test_coverage_leaves_out_archived_accounts(tables, monkeypatch):
@@ -267,3 +337,6 @@ def test_routes_and_api_resources_registered():
         assert res in stack
     recon = open(os.path.join(ROOT, "lambdas/reconciliation/handler.py")).read()
     assert "auto_archive(_orgs, _config_table, _stats_table, now_iso)" in recon
+    assert "if is_archived(_config_table, affected_account):" in recon
+    proc = open(os.path.join(ROOT, "lambdas/processor/handler.py")).read()
+    assert proc.index("if is_archived(_config_table, affected_account):") < proc.index("_publish_to_sns(std_event, campaign_id)\n")

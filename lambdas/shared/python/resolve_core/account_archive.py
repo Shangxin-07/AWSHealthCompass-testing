@@ -91,6 +91,22 @@ def load_records(config_table: Any) -> Dict[str, dict]:
         kw["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
 
 
+def is_archived(config_table: Any, account_id: str) -> bool:
+    """One account, for ingestion (Processor / Reconciliation) before publishing.
+
+    False when the read fails: a closed account's ticket is less harmful
+    than a dropped Health event for a live one.
+    """
+    if not valid_account(account_id):
+        return False
+    try:
+        item = config_table.get_item(Key={"pk": f"{PREFIX}{account_id}"}).get("Item")
+    except ClientError:
+        logger.exception("Archive lookup failed for %s; treated as live", account_id)
+        return False
+    return bool(item) and (item.get("state") or "archived") != RESTORED
+
+
 def data_accounts(stats_table: Any) -> Dict[str, dict]:
     """account ID -> {campaigns, resources} for accounts with tracked resources."""
     out: Dict[str, dict] = {}

@@ -456,6 +456,10 @@ def _resolve_group_routing_target(group: dict, config_table) -> str:
         return "UNKNOWN"
 
 
+_ALL_ARCHIVED_MESSAGE = ("Every account in this campaign with unticketed resources has left the "
+                         "organization and is archived. Restore an account in Configuration to ticket it.")
+
+
 def handle_group_preview(event, context):
     """GET /api/campaigns/{id}/group-preview — preview ticket grouping."""
     campaign_id = unquote((event.get("pathParameters") or {}).get("id", ""))
@@ -498,6 +502,11 @@ def handle_group_preview(event, context):
 
     if not resources:
         return _error(404, "NOT_FOUND", f"Campaign '{campaign_id}' has no resources.")
+    # Archived accounts are never ticketed, so they're not in the preview.
+    archived = _archived_ids()
+    resources = [r for r in resources if r.get("accountId") not in archived]
+    if not resources:
+        return _error(400, "ALL_ARCHIVED", _ALL_ARCHIVED_MESSAGE)
 
     # Group resources
     try:
@@ -642,6 +651,13 @@ def handle_create_tickets(event, context):
     except ValueError as e:
         return _error(400, "GROUPING_ERROR", str(e))
 
+    # Archived accounts are never ticketed. If they're all that's left to
+    # ticket, say so rather than reporting "all ticketed" with nothing sent.
+    archived = _archived_ids()
+    unticketed_all = [r for r in resources if not r.get("ticketId") or r.get("ticketId") == "none"]
+    if unticketed_all and all(r.get("accountId") in archived for r in unticketed_all):
+        return _error(400, "ALL_ARCHIVED", _ALL_ARCHIVED_MESSAGE)
+
     # Acquire ticketing lock — branched ConditionExpression:
     #   Normal path: reject if another request holds an active lock
     #   Stale override path: compare-and-swap confirms stale value unchanged
@@ -715,7 +731,6 @@ def handle_create_tickets(event, context):
         sns_client = boto3.client("sns")
         s3_client = boto3.client("s3")
         now = _now_iso()
-        archived = _archived_ids()
 
         for g in groups:
             # Idempotency: filter out resources that already have a ticket
@@ -724,7 +739,10 @@ def handle_create_tickets(event, context):
                           if (not r.get("ticketId") or r.get("ticketId") == "none")
                           and r.get("accountId") not in archived]
             if not unticketed:
-                published_groups.append({"label": g["label"], "skipped": True, "reason": "all_ticketed"})
+                reason = "all_ticketed"
+                if any((not r.get("ticketId") or r.get("ticketId") == "none") for r in g["resources"]):
+                    reason = "archived"   # what's left belongs to archived accounts
+                published_groups.append({"label": g["label"], "skipped": True, "reason": reason})
                 continue
 
             # Resolve routing for this group's first account
@@ -824,6 +842,8 @@ def handle_create_tickets(event, context):
         try:
             for g in groups:
                 for r in g["resources"]:
+                    if r.get("accountId") in archived:
+                        continue
                     tracking_key = r.get("trackingKey") or r.get("resourceArn") or r.get("entityValue", "")
                     if tracking_key:
                         resources_table.update_item(
@@ -1432,6 +1452,13 @@ def handle_campaign_resources(event, context):
         return _error(404, "NOT_FOUND", f"Campaign '{campaign_id}' not found.")
 
     total_count = int(campaign.get("totalResourceCount", 0) or 0)
+    # Archived accounts' resources are hidden here too (and in the count).
+    archived = _archived_ids()
+    if archived:
+        hidden = sum(int(i.get("total", 0) or 0)
+                     for i in _campaign_stats_items(campaign, include_archived=True)
+                     if i.get("accountId") in archived)
+        total_count = max(0, total_count - hidden)
 
     # One page via DynamoDB pagination. DynamoDB applies Limit before the
     # filter, so ask for exactly what is still missing each round; the last
@@ -1454,7 +1481,7 @@ def handle_campaign_resources(event, context):
             if last_key:
                 kw["ExclusiveStartKey"] = last_key
             res_resp = resources_table.query(**kw)
-            page.extend(res_resp.get("Items", []))
+            page.extend(r for r in res_resp.get("Items", []) if r.get("accountId") not in archived)
             last_key = res_resp.get("LastEvaluatedKey")
             if not last_key or len(page) >= limit:
                 break

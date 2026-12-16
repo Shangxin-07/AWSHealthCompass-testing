@@ -27,8 +27,8 @@ const AFTER = { ...PREVIEW, departed: [], archived: [...PREVIEW.archived] };
 beforeEach(() => { mockApiFetch.mockReset(); admin = true; });
 
 describe('DepartedAccounts card', () => {
-  it('lists departed and archived accounts, and archives all after confirming', async () => {
-    mockApiFetch.mockResolvedValueOnce(PREVIEW).mockResolvedValueOnce({ archived: 2 }).mockResolvedValueOnce(AFTER);
+  it('lists departed and archived accounts, and archives all (not restored ones) after confirming', async () => {
+    mockApiFetch.mockResolvedValueOnce(PREVIEW).mockResolvedValueOnce({ archived: 1 }).mockResolvedValueOnce(AFTER);
     render(<DepartedAccounts />);
     expect(await screen.findByText(`old-sandbox (${GONE})`)).toBeTruthy();
     expect(screen.getByText('Not in organization')).toBeTruthy();
@@ -37,11 +37,11 @@ describe('DepartedAccounts card', () => {
     expect(screen.getByText('Left the organization: Not in organization')).toBeTruthy();
     expect(screen.getByText('daily job')).toBeTruthy();
 
-    fireEvent.click(screen.getByText('Archive all (2)'));
+    fireEvent.click(screen.getByText('Archive all (1)'));   // the restored account isn't included
     const modal = createWrapper(document.body).findModal()!;
-    expect(modal.getElement().textContent).toContain('Their 7 resources will be hidden');
+    expect(modal.getElement().textContent).toContain('Their 6 resources will be hidden');
     fireEvent.click(within(modal.findFooter()!.getElement()).getByText('Archive all'));
-    expect(await screen.findByText('Archived 2 accounts.')).toBeTruthy();
+    expect(await screen.findByText('Archived 1 account.')).toBeTruthy();
     expect(mockApiFetch.mock.calls[1][0]).toBe('/accounts/archive');
     expect(JSON.parse(mockApiFetch.mock.calls[1][1].body)).toEqual({ all: true });
     expect(mockApiFetch.mock.calls[2][0]).toBe('/accounts/departed');
