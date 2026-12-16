@@ -15,6 +15,7 @@ from aws_cdk import (
     CfnOutput,
     aws_dynamodb as dynamodb,
     aws_sns as sns,
+    aws_sns_subscriptions as sns_subs,
     aws_sqs as sqs,
     aws_s3 as s3,
     aws_kms as kms,
@@ -235,6 +236,77 @@ class ApiStack(cdk.Stack):
         )
 
         # ---------------------------------------------------------------
+        # Email notifications: weekly digest + approaching-deadline alerts.
+        # Own topic (not compass-ops-alerts, which is for alarms only) so
+        # people can subscribe to one without the other. The ops address is
+        # subscribed; SNS emails it once to confirm before anything arrives.
+        # ---------------------------------------------------------------
+        dashboard_link = dashboard_url or f"https://{dashboard_distribution.distribution_domain_name}"
+        self.notifications_topic = sns.Topic(
+            self, "NotificationsTopic",
+            topic_name="compass-notifications",
+            display_name="Compass",
+            enforce_ssl=True,
+            master_key=kms.Alias.from_alias_name(self, "NotificationsTopicKeyAlias", "alias/aws/sns"),
+        )
+        ops_email = self.node.try_get_context("ops_alert_email")
+        if ops_email:
+            self.notifications_topic.add_subscription(sns_subs.EmailSubscription(ops_email))
+
+        notifications_log_group = logs.LogGroup(
+            self, "NotificationsLogGroup",
+            log_group_name="/aws/lambda/compass-notifications",
+            retention=logs.RetentionDays.ONE_MONTH,
+            removal_policy=RemovalPolicy.DESTROY,
+        )
+        self.notifications_fn = lambda_.Function(
+            self, "NotificationsLambda",
+            function_name="compass-notifications",
+            runtime=lambda_.Runtime.PYTHON_3_12,
+            handler="handler.lambda_handler",
+            code=lambda_.Code.from_asset("lambdas/notifications"),
+            layers=[shared_layer],
+            timeout=Duration.minutes(5),
+            memory_size=512,
+            log_group=notifications_log_group,
+            environment={
+                "CAMPAIGNS_TABLE": campaigns_table.table_name,
+                "RESOURCES_TABLE": resources_table.table_name,
+                "STATS_TABLE": stats_table.table_name,
+                "CONFIG_TABLE": config_table.table_name,
+                "NOTIFICATIONS_TOPIC_ARN": self.notifications_topic.topic_arn,
+                "DASHBOARD_URL": dashboard_link,
+                "LOG_LEVEL": log_level,
+            },
+        )
+        # Reads everything; writes only campaigns.deadlineAlerts (UpdateItem).
+        campaigns_table.grant(self.notifications_fn, "dynamodb:Scan", "dynamodb:UpdateItem")
+        resources_table.grant(self.notifications_fn, "dynamodb:Scan")
+        stats_table.grant(self.notifications_fn, "dynamodb:Scan")
+        config_table.grant(self.notifications_fn, "dynamodb:GetItem", "dynamodb:Scan")
+        self.notifications_topic.grant_publish(self.notifications_fn)
+
+        notifications_enabled = not self.node.try_get_context("disable_notification_schedules")
+        events.Rule(
+            self, "DigestSchedule",
+            rule_name="compass-weekly-digest",
+            # Mondays 00:00 UTC = 08:00 Perth
+            schedule=events.Schedule.cron(week_day="MON", hour="0", minute="0"),
+            targets=[targets.LambdaFunction(self.notifications_fn,
+                                            event=events.RuleTargetInput.from_object({"job": "digest"}))],
+            enabled=notifications_enabled,
+        )
+        events.Rule(
+            self, "DeadlineAlertSchedule",
+            rule_name="compass-deadline-alerts",
+            # Daily 00:30 UTC = 08:30 Perth
+            schedule=events.Schedule.cron(hour="0", minute="30"),
+            targets=[targets.LambdaFunction(self.notifications_fn,
+                                            event=events.RuleTargetInput.from_object({"job": "deadlines"}))],
+            enabled=notifications_enabled,
+        )
+
+        # ---------------------------------------------------------------
         # Telemetry Lambda
         # Daily aggregation of anonymized metrics. Consent-gated.
         # ---------------------------------------------------------------
@@ -318,6 +390,21 @@ class ApiStack(cdk.Stack):
 
         # IAM — least privilege
         config_table.grant_read_write_data(self.api_lambda)
+        # Email notifications: preview / send the digest, show who's subscribed.
+        self.api_lambda.add_environment("NOTIFICATIONS_TOPIC_ARN", self.notifications_topic.topic_arn)
+        self.api_lambda.add_environment("DASHBOARD_URL", dashboard_link)
+        self.notifications_topic.grant_publish(self.api_lambda)
+        # Recipients are managed from the card too (any address, e.g. a group
+        # mailbox); the deploy's ops address is shown as set by the deployment.
+        self.api_lambda.add_environment("OPS_ALERT_EMAIL", ops_email or "")
+        self.api_lambda.add_to_role_policy(iam.PolicyStatement(
+            actions=["sns:ListSubscriptionsByTopic", "sns:Subscribe"],
+            resources=[self.notifications_topic.topic_arn],
+        ))
+        self.api_lambda.add_to_role_policy(iam.PolicyStatement(
+            actions=["sns:Unsubscribe"],
+            resources=[self.notifications_topic.topic_arn, f"{self.notifications_topic.topic_arn}:*"],
+        ))
         campaigns_table.grant_read_write_data(self.api_lambda)
         resources_table.grant_read_write_data(self.api_lambda)
         # Read for breakdowns; write for the one-time recount of pre-stats campaigns.
@@ -645,6 +732,13 @@ class ApiStack(cdk.Stack):
         if sso["provider"] is not None:
             self.app_client.node.add_dependency(sso["provider"])
 
+        # Email notifications suggest the addresses of people who use Compass.
+        self.api_lambda.add_environment("USER_POOL_ID", self.user_pool.user_pool_id)
+        self.api_lambda.add_to_role_policy(iam.PolicyStatement(
+            actions=["cognito-idp:ListUsers"],
+            resources=[self.user_pool.user_pool_arn],
+        ))
+
         # RBAC Groups
         cognito.CfnUserPoolGroup(self, "AdminsGroup",
             user_pool_id=self.user_pool.user_pool_id,
@@ -877,6 +971,16 @@ class ApiStack(cdk.Stack):
         accounts_api.add_resource("departed").add_method("GET", integration, **auth_opts)
         accounts_api.add_resource("archive").add_method("POST", integration, **auth_opts)
         accounts_api.add_resource("restore").add_method("POST", integration, **auth_opts)
+
+        # /api/notifications (Configuration > Email notifications)
+        notifications_api = api_root.add_resource("notifications")
+        notifications_api.add_method("GET", integration, **auth_opts)
+        notifications_api.add_method("POST", integration, **auth_opts)
+        notifications_api.add_resource("preview").add_method("POST", integration, **auth_opts)
+        notifications_api.add_resource("send").add_method("POST", integration, **auth_opts)
+        recipients_api = notifications_api.add_resource("recipients")
+        recipients_api.add_method("POST", integration, **auth_opts)
+        recipients_api.add_resource("remove").add_method("POST", integration, **auth_opts)
 
         # Alert Approvals (whitelist of Health alert types sent to the ITSM)
         alerts = api_root.add_resource("alerts")
