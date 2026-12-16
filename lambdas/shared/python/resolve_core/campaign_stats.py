@@ -26,11 +26,12 @@ it (created before this table existed) is recounted on first touch.
 from __future__ import annotations
 
 import logging
-import re
 from collections import defaultdict
 from typing import Any, Dict, Iterable, List, Optional
 
 from botocore.exceptions import ClientError
+
+from resolve_core.accounts import valid_account
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +47,6 @@ _TICKET_ATTR = {
 }
 TICKET_STATUSES = tuple(_TICKET_ATTR)
 _HEALTH_FIELDS = ("total", "pending", "resolved")
-_ACCOUNT_RE = re.compile(r"^\d{12}$")
 
 
 def _ticket_attr(status: Any) -> str:
@@ -64,7 +64,7 @@ def _is_pending(health: Any) -> bool:
 
 
 def _account_key(account_id: Any) -> str:
-    return account_id if isinstance(account_id, str) and _ACCOUNT_RE.match(account_id) else "unknown"
+    return account_id if valid_account(account_id) else "unknown"
 
 
 class Deltas:
@@ -224,7 +224,7 @@ def recount_account(resources_table: Any, stats_table: Any, campaign_id: str,
     Best effort: returns False (and logs) on failure; never raises
     ClientError, so ticketing never fails because of the counters.
     """
-    if stats_table is None or not campaign_id or not _ACCOUNT_RE.match(str(account_id or "")):
+    if stats_table is None or not campaign_id or not valid_account(account_id):
         return False
     try:
         kw: Dict[str, Any] = {

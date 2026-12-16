@@ -24,35 +24,24 @@ listing can't archive the estate. The dashboard button has no cap.
 from __future__ import annotations
 
 import logging
-import re
 from typing import Any, Dict, Iterable, List, Optional
 
 from botocore.exceptions import ClientError
 
+from resolve_core.accounts import list_org_accounts, valid_account  # noqa: F401 (re-exported)
+
 logger = logging.getLogger(__name__)
 
 PREFIX = "ACCOUNT_ARCHIVE#"
-_ACCOUNT_RE = re.compile(r"^\d{12}$")
 REASON_LEFT = "left-organization"
 AUTO_BY = "daily job"
 NOT_IN_ORG = "NOT_IN_ORGANIZATION"
 _MAX_TEXT = 256
 
 
-def valid_account(acct: Any) -> bool:
-    return isinstance(acct, str) and bool(_ACCOUNT_RE.match(acct))
-
-
 def org_accounts(orgs_client: Any) -> Dict[str, str]:
     """account ID -> status (ACTIVE / SUSPENDED / PENDING_CLOSURE). Raises ClientError."""
-    out: Dict[str, str] = {}
-    for page in orgs_client.get_paginator("list_accounts").paginate():
-        for a in page.get("Accounts", []):
-            acct = a.get("Id", "")
-            if valid_account(acct):
-                # Newer API responses carry State; Status is the older field.
-                out[acct] = str(a.get("State") or a.get("Status") or "ACTIVE").upper()
-    return out
+    return {a["id"]: a["status"] for a in list_org_accounts(orgs_client)}
 
 
 RESTORED = "restored"

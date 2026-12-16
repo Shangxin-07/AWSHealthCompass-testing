@@ -33,6 +33,7 @@ from resolve_core.adf_builder import (
     adf_table_rich,
 )
 from resolve_core.tags import sanitize_for_label
+from resolve_core.accounts import valid_account
 from resolve_core.constants import COMPASS_LABEL, ORPHAN_LABEL, TICKET_SUMMARY_PREFIX
 
 # --- Constants ---
@@ -41,7 +42,6 @@ _MAX_SUMMARY_LEN = 255
 _MAX_INLINE_RESOURCES = 100
 _MAX_DESCRIPTION_LEN = 30_000
 _MAX_DISPLAY_LEN = 50
-_ACCOUNT_ID_RE = re.compile(r"^\d{12}$")
 _DEFAULT_TAG_DISPLAY_KEYS = ["Owner", "Team", "Environment"]
 
 # Resource status sort order: PENDING first (most urgent)
@@ -129,7 +129,7 @@ def _build_labels(event: dict, routing: dict) -> List[str]:
 
     account = event.get("affectedAccount", "")
     # Only add if valid 12-digit account ID
-    if isinstance(account, str) and _ACCOUNT_ID_RE.match(account):
+    if valid_account(account):
         labels.append(account)
 
     # Tag-derived label from routing
@@ -402,7 +402,7 @@ def build_template_b(
 
     return {
         "summary": _build_summary_b(event, routing),
-        "description_adf": _build_description_b(event, tags, display_keys),
+        "description_adf": _build_description_b(event, tags, display_keys, routing),
         "labels": _build_labels_b(event, routing),
         "due_date": _compute_due_date(event.get("startTime")),
     }
@@ -442,7 +442,7 @@ def _build_labels_b(event: dict, routing: dict) -> List[str]:
         labels.append(sanitize_for_label(f"campaign-{campaign_id}"))
 
     account = event.get("affectedAccount", "")
-    if isinstance(account, str) and _ACCOUNT_ID_RE.match(account):
+    if valid_account(account):
         labels.append(account)
 
     actionability = event.get("actionability", "")
@@ -476,13 +476,14 @@ def _build_description_b(
     event: dict,
     account_tags: dict,
     display_keys: List[str],
+    routing: Optional[dict] = None,
 ) -> dict:
     """Build ADF description for Template B (no resource table)."""
     sections: List[dict] = []
 
     # 1. Event Details heading + metadata
     sections.append(adf_heading("Event Details", 3))
-    sections.extend(_build_metadata_b(event))
+    sections.extend(_build_metadata_b(event, routing))
 
     # 2. Account Tags (conditional)
     tag_section = _build_account_tags_section(account_tags, display_keys)
@@ -503,7 +504,7 @@ def _build_description_b(
     return adf_doc(sections)
 
 
-def _build_metadata_b(event: dict) -> List[dict]:
+def _build_metadata_b(event: dict, routing: Optional[dict] = None) -> List[dict]:
     """Build metadata paragraphs for Template B, including Scope line."""
     return [
         adf_bold_value("Service: ", event.get("service", "")),

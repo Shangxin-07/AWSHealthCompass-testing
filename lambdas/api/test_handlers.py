@@ -7,10 +7,11 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 
 import boto3
 from botocore.exceptions import ClientError
+
+from resolve_core.accounts import valid_account
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +25,6 @@ CORS_HEADERS = {
 }
 
 _dynamodb = boto3.resource("dynamodb")
-_ACCOUNT_ID_RE = re.compile(r"^\d{12}$")
 
 
 def _config_table():
@@ -62,7 +62,7 @@ def handle_test_route(event, context):
 
     # Validate required fields
     account_id = body.get("accountId", "")
-    if not _ACCOUNT_ID_RE.match(str(account_id)):
+    if not valid_account(str(account_id)):
         return _error(400, "INVALID_ACCOUNT_ID", "accountId must be exactly 12 digits")
 
     service = body.get("service", "")

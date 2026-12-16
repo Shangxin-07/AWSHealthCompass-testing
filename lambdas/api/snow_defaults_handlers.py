@@ -23,11 +23,6 @@ from resolve_core.itsm_client import ITSMAPIError
 logger = logging.getLogger(__name__)
 
 
-def _actor(event: dict) -> str:
-    auth = (event.get("requestContext") or {}).get("authorizer") or {}
-    return str(auth.get("userId") or auth.get("principalId") or "unknown")[:256]
-
-
 def handle_ticket_defaults_get(event, context):
     try:
         item = dh._config_table().get_item(Key={"pk": std.PK}).get("Item")
@@ -41,7 +36,7 @@ def handle_ticket_defaults_save(event, context):
     fields, errors = std.validate(dh._parse_body(event))
     if errors:
         return dh._error(400, "INVALID_PARAM", "; ".join(errors))
-    item = {"pk": std.PK, **fields, "updated_by": _actor(event), "updated_at": dh._now_iso()}
+    item = {"pk": std.PK, **fields, "updated_by": dh._actor(event), "updated_at": dh._now_iso()}
     try:
         dh._config_table().put_item(Item=item)
     except ClientError:

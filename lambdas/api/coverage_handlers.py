@@ -17,8 +17,10 @@ from botocore.exceptions import ClientError
 
 try:
     from resolve_core import account_archive
+    from resolve_core.dispatch import is_held_back
 except ImportError:  # pragma: no cover — test path fallback
     from lambdas.shared.python.resolve_core import account_archive
+    from lambdas.shared.python.resolve_core.dispatch import is_held_back
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +95,7 @@ def _held_back_campaigns() -> dict:
             logger.exception("Campaign scan failed; held-back resources count as unrouted")
             return {}
         for c in resp.get("Items", []):
-            if c.get("dispatched") is False or c.get("status") == "FILTERED":
+            if is_held_back(c):
                 held[c.get("campaignId", "")] = c.get("dispatchMode", "")
         if "LastEvaluatedKey" not in resp:
             return held

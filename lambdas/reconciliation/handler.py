@@ -51,6 +51,7 @@ from resolve_core.campaign import (
     derive_campaign_id,
     determine_campaign_type,
 )
+from resolve_core.accounts import valid_account
 from resolve_core.dispatch import evaluate_dispatch, load_dispatch_config
 from resolve_core.event_parser import (
     extract_description,
@@ -102,7 +103,6 @@ _MAX_DESCRIPTION_LEN = 32768
 
 # IMPL-026-04: validation patterns for Health API response fields
 _EVENT_ARN_PATTERN = re.compile(r"^arn:aws:health:[a-z0-9-]+::event/.+$")
-_ACCOUNT_ID_PATTERN = re.compile(r"^\d{12}$")
 _SERVICE_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")  # e.g. DEVOPS-GURU
 
 # IMPL-026-05: predefined error codes — never use raw str(e)
@@ -484,7 +484,7 @@ def _list_affected_accounts(event_arn: str) -> list:
     while True:
         resp = _health_client.describe_affected_accounts_for_organization(**kw)
         for acct in resp.get("affectedAccounts", []):
-            if isinstance(acct, str) and _ACCOUNT_ID_PATTERN.match(acct) and acct not in accounts:
+            if valid_account(acct) and acct not in accounts:
                 accounts.append(acct)
         token = resp.get("nextToken")
         if not token:
@@ -619,7 +619,7 @@ def _normalize_health_api_event(
     for entity in ([] if affected_account else entities):
         if isinstance(entity, dict):
             acct = entity.get("awsAccountId", "")
-            if isinstance(acct, str) and _ACCOUNT_ID_PATTERN.match(acct):
+            if valid_account(acct):
                 affected_account = acct
                 break
 
@@ -632,7 +632,7 @@ def _normalize_health_api_event(
         if not isinstance(entity_value, str) or not entity_value.strip():
             continue
         acct = entity.get("awsAccountId", "")
-        if not isinstance(acct, str) or not _ACCOUNT_ID_PATTERN.match(acct):
+        if not valid_account(acct):
             continue
         normalized_entities.append({
             "entityValue": entity_value.strip()[:_MAX_EVENT_ARN_LEN],

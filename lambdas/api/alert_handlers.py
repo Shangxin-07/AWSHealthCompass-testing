@@ -29,7 +29,7 @@ except ImportError:  # Lambda runtime layout
     import dashboard_handlers as dh
 
 from resolve_core import campaign_stats
-from resolve_core.dispatch import evaluate_dispatch
+from resolve_core.dispatch import evaluate_dispatch, is_held_back
 
 logger = logging.getLogger(__name__)
 
@@ -39,11 +39,6 @@ _CATEGORIES = ("scheduledChange", "accountNotification")
 _RULE_PREFIX = "approved-"
 _MAX_RULES = 100            # resolve_core.dispatch truncates beyond this
 _MAX_SEND_CAMPAIGNS = 50    # per request (API Gateway 29s limit)
-
-
-def _actor(event: dict) -> str:
-    auth = (event.get("requestContext") or {}).get("authorizer") or {}
-    return str(auth.get("userId") or auth.get("principalId") or "unknown")[:256]
 
 
 def _rule_id(code: str, category: str) -> str:
@@ -120,7 +115,7 @@ def handle_alerts_list(event, context):
             "campaigns": 0, "heldBack": 0, "accounts": set(), "resources": 0,
             "ticketableAccounts": 0, "lastSeen": ""})
         t["campaigns"] += 1
-        if c.get("dispatched") is False or c.get("status") == "FILTERED":
+        if is_held_back(c):
             t["heldBack"] += 1
         t["resources"] += int(c.get("totalResourceCount", 0) or 0)
         t["lastSeen"] = max(t["lastSeen"], c.get("updatedAt") or c.get("createdAt") or "")
@@ -175,12 +170,12 @@ def handle_alerts_whitelist(event, context):
             "mode": "custom" if body["enabled"] else "all",
             "actionability_filter": preset.get("actionability_filter", "all_actionable"),
             "updated_at": dh._now_iso(),
-            "updated_by": _actor(event),
+            "updated_by": dh._actor(event),
         })
     except ClientError:
         logger.exception("Failed to update whitelist mode")
         return dh._error(500, "SYS_INTERNAL_ERROR", "Failed to update whitelist mode.")
-    logger.info("Alert whitelist %s — by=%s", "enabled" if body["enabled"] else "disabled", _actor(event))
+    logger.info("Alert whitelist %s — by=%s", "enabled" if body["enabled"] else "disabled", dh._actor(event))
     return dh._success(200, {"whitelistEnabled": body["enabled"]})
 
 
@@ -200,13 +195,13 @@ def handle_alerts_approve(event, context):
         dh._config_table().put_item(Item={
             "pk": f"DISPATCH_RULE#{rid}", "rule_id": rid,
             "event_type_pattern": code, "event_categories": [cat], "enabled": True,
-            "source": "alert-approvals", "approved_by": _actor(event), "approved_at": now,
+            "source": "alert-approvals", "approved_by": dh._actor(event), "approved_at": now,
             "created_at": now, "updated_at": now,
         })
     except ClientError:
         logger.exception("Failed to approve alert type")
         return dh._error(500, "SYS_INTERNAL_ERROR", "Failed to approve alert type.")
-    logger.info("Alert type approved — type=%s category=%s by=%s", code, cat, _actor(event))
+    logger.info("Alert type approved — type=%s category=%s by=%s", code, cat, dh._actor(event))
     return dh._success(200, {"eventTypeCode": code, "eventTypeCategory": cat, "approved": True, "ruleId": rid})
 
 
@@ -220,14 +215,14 @@ def handle_alerts_revoke(event, context):
             Key={"pk": f"DISPATCH_RULE#{rid}"},
             UpdateExpression="SET enabled = :f, revoked_by = :b, revoked_at = :t, updated_at = :t",
             ConditionExpression="attribute_exists(pk)",
-            ExpressionAttributeValues={":f": False, ":b": _actor(event), ":t": dh._now_iso()},
+            ExpressionAttributeValues={":f": False, ":b": dh._actor(event), ":t": dh._now_iso()},
         )
     except ClientError as exc:
         if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
             return dh._error(404, "NOT_FOUND", "This alert type has no approval to revoke.")
         logger.exception("Failed to revoke alert type")
         return dh._error(500, "SYS_INTERNAL_ERROR", "Failed to revoke alert type.")
-    logger.info("Alert type revoked — type=%s category=%s by=%s", code, cat, _actor(event))
+    logger.info("Alert type revoked — type=%s category=%s by=%s", code, cat, dh._actor(event))
     return dh._success(200, {"eventTypeCode": code, "eventTypeCategory": cat, "approved": False})
 
 
@@ -286,5 +281,5 @@ def handle_alerts_send(event, context):
             except ClientError:
                 logger.warning("Failed to mark campaign dispatched — campaign_id=%s", cid[:256])
     summary.update({"sent": sum(1 for r in results if r["ok"]), "failed": [r for r in results if not r["ok"]]})
-    logger.info("Held-back campaigns sent — type=%s campaigns=%d by=%s", code, summary["sent"], _actor(event))
+    logger.info("Held-back campaigns sent — type=%s campaigns=%d by=%s", code, summary["sent"], dh._actor(event))
     return dh._success(200, summary)

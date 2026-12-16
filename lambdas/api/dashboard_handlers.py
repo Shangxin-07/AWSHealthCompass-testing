@@ -16,6 +16,8 @@ import boto3
 from botocore.exceptions import ClientError
 
 from resolve_core import account_archive, campaign_stats, test_accounts
+from resolve_core.accounts import valid_account
+from resolve_core.dispatch import is_held_back
 
 try:
     from resolve_core.grouping import group_resources
@@ -73,7 +75,6 @@ CORS_HEADERS = {
 # AWS SDK clients
 _dynamodb = boto3.resource("dynamodb")
 _lambda_client = boto3.client("lambda")
-_orgs_client = boto3.client("organizations")
 _secrets_client = boto3.client("secretsmanager")
 
 
@@ -109,6 +110,12 @@ def _parse_body(event: dict) -> dict | None:
         return parsed if isinstance(parsed, dict) else None
     except (json.JSONDecodeError, TypeError):
         return None
+
+
+def _actor(event: dict) -> str:
+    """Who made the request (the authorizer's userId: the SSO UPN), for audit fields."""
+    auth = (event.get("requestContext") or {}).get("authorizer") or {}
+    return str(auth.get("userId") or auth.get("principalId") or "unknown")[:256]
 
 
 def _now_iso() -> str:
@@ -221,7 +228,7 @@ def _format_campaign(item: dict) -> dict:
         "ticketingStatus": item.get(TICKETING_LOCK_FIELD),
         # Held back by the whitelist (dispatch rules) — same rule as Ticket
         # Delivery's coverage_handlers._held_back_campaigns.
-        "heldBack": item.get("dispatched") is False or item.get(CAMPAIGN_STATE_FIELD) == "FILTERED",
+        "heldBack": is_held_back(item),
     }
 
 
@@ -323,7 +330,7 @@ def _add_campaign_accounts(campaigns: list) -> None:
     for c in campaigns:
         accts = by_campaign.get(c["campaignId"])
         if not accts:   # legacy / never-counted campaign
-            accts = [c["affectedAccount"]] if re.fullmatch(r"\d{12}", c.get("affectedAccount") or "") else []
+            accts = [c["affectedAccount"]] if valid_account(c.get("affectedAccount")) else []
         c["accounts"] = [a for a in accts if a not in archived]
         c["archivedAccounts"] = [a for a in accts if a in archived]
         c["archived"] = bool(accts) and not c["accounts"]
@@ -1162,189 +1169,6 @@ def handle_config_summary(event, context):
     })
 
 
-def handle_routing_default(event, context):
-    """POST /api/config/routing/default — save default routing project."""
-    body = _parse_body(event)
-    if body is None:
-        return _error(400, "INVALID_REQUEST", "Request body must be valid JSON.")
-
-    jira_project = (body.get("jiraProject") or "").strip()
-    if not jira_project:
-        return _error(400, "INVALID_PARAM", "jiraProject is required and must be non-empty.")
-
-    jira_issue_type = (body.get("jiraIssueType") or "Task").strip()
-
-    try:
-        _config_table().put_item(Item={
-            "pk": "ROUTING_DEFAULT",
-            "jira_project": jira_project,
-            "jira_issue_type": jira_issue_type,
-            "updated_at": _now_iso(),
-        })
-    except ClientError:
-        logger.exception("Failed to write ROUTING_DEFAULT")
-        return _error(500, "SYS_INTERNAL_ERROR", "Failed to save routing default.")
-
-    return _success(200, {"jiraProject": jira_project, "jiraIssueType": jira_issue_type})
-
-
-def handle_routing_discover(event, context):
-    """POST /api/config/routing/discover — list AWS Organizations accounts."""
-    accounts = []
-    try:
-        paginator = _orgs_client.get_paginator("list_accounts")
-        for page in paginator.paginate():
-            for acct in page.get("Accounts", []):
-                accounts.append({
-                    "accountId": acct.get("Id", ""),
-                    "accountName": acct.get("Name", ""),
-                    "status": acct.get("Status", ""),
-                })
-    except ClientError as e:
-        logger.exception("Failed to list organizations accounts")
-        return _error(502, "ORGS_ERROR", f"Failed to list accounts: {e.response['Error']['Message']}")
-
-    return _success(200, accounts)
-
-
-def handle_routing_import(event, context):
-    """POST /api/config/routing/import — bulk import account-to-project mappings."""
-    body = _parse_body(event)
-    if body is None:
-        return _error(400, "INVALID_REQUEST", "Request body must be valid JSON.")
-
-    mappings = body.get("mappings", [])
-    replace = body.get("replace", False)
-
-    if not isinstance(mappings, list) or not mappings:
-        return _error(400, "INVALID_PARAM", "mappings must be a non-empty array.")
-
-    # Validate mappings
-    valid = []
-    errors = []
-    for i, m in enumerate(mappings):
-        acct_id = str(m.get("accountId", "")).strip()
-        project = (m.get("jiraProject") or "").strip()
-
-        if not re.match(r"^\d{12}$", acct_id):
-            errors.append({"index": i, "reason": f"Invalid accountId: '{acct_id}' (must be 12 digits)"})
-            continue
-        if not project:
-            errors.append({"index": i, "reason": "jiraProject is required"})
-            continue
-        valid.append({"accountId": acct_id, "jiraProject": project})
-
-    config = _config_table()
-
-    # If replace, delete existing ROUTING# items
-    if replace:
-        try:
-            from boto3.dynamodb.conditions import Attr
-            scan_resp = config.scan(
-                FilterExpression=Attr("pk").begins_with("ROUTING#"),
-                ProjectionExpression="pk",
-            )
-            for item in scan_resp.get("Items", []):
-                config.delete_item(Key={"pk": item["pk"]})
-        except ClientError:
-            logger.exception("Failed to delete existing routing items")
-            errors.append({"index": -1, "reason": "Failed to delete existing mappings"})
-
-    # Batch write valid mappings
-    imported = 0
-    now = _now_iso()
-    for i in range(0, len(valid), 25):
-        batch = valid[i:i + 25]
-        try:
-            with config.batch_writer() as writer:
-                for m in batch:
-                    writer.put_item(Item={
-                        "pk": f"ROUTING#{m['accountId']}",
-                        "account_id": m["accountId"],
-                        "jira_project": m["jiraProject"],
-                        "jira_issue_type": "Task",
-                        "updated_at": now,
-                    })
-            imported += len(batch)
-        except ClientError:
-            logger.exception("Batch write failed for routing import")
-            for m in batch:
-                errors.append({"index": -1, "reason": f"Write failed for account {m['accountId']}"})
-
-    return _success(200, {
-        "imported": imported,
-        "failed": len(errors),
-        "errors": errors,
-    })
-
-
-def handle_dispatch_save(event, context):
-    """POST /api/config/dispatch — save dispatch window configuration."""
-    body = _parse_body(event)
-    if body is None:
-        return _error(400, "INVALID_REQUEST", "Request body must be valid JSON.")
-
-    mode = (body.get("mode") or "").strip()
-    if mode not in ("all", "ple_only", "custom"):
-        return _error(400, "INVALID_PARAM", "mode must be one of: all, ple_only, custom")
-
-    rules = body.get("rules", [])
-    config = _config_table()
-
-    # Write dispatch preset
-    try:
-        config.put_item(Item={
-            "pk": "DISPATCH_PRESET",
-            "mode": mode,
-            "updated_at": _now_iso(),
-        })
-    except ClientError:
-        logger.exception("Failed to write DISPATCH_PRESET")
-        return _error(500, "SYS_INTERNAL_ERROR", "Failed to save dispatch preset.")
-
-    rules_written = 0
-    errors = []
-
-    # If custom mode with rules, replace existing rules
-    if mode == "custom" and rules:
-        # Delete existing DISPATCH_RULE# items
-        try:
-            from boto3.dynamodb.conditions import Attr
-            scan_resp = config.scan(
-                FilterExpression=Attr("pk").begins_with("DISPATCH_RULE#"),
-                ProjectionExpression="pk",
-            )
-            for item in scan_resp.get("Items", []):
-                config.delete_item(Key={"pk": item["pk"]})
-        except ClientError:
-            logger.exception("Failed to delete existing dispatch rules")
-            errors.append({"reason": "Failed to delete existing rules"})
-
-        # Write new rules
-        now = _now_iso()
-        for i, rule in enumerate(rules):
-            rule_id = f"rule-{i + 1:03d}"
-            try:
-                config.put_item(Item={
-                    "pk": f"DISPATCH_RULE#{rule_id}",
-                    "rule_id": rule_id,
-                    "event_type_pattern": rule.get("eventTypePattern", ""),
-                    "event_categories": rule.get("eventCategories", []),
-                    "enabled": rule.get("enabled", True),
-                    "updated_at": now,
-                })
-                rules_written += 1
-            except ClientError:
-                logger.exception("Failed to write dispatch rule %s", rule_id)
-                errors.append({"index": i, "reason": f"Failed to write rule {rule_id}"})
-
-    return _success(200, {
-        "mode": mode,
-        "rulesWritten": rules_written,
-        "errors": errors,
-    })
-
-
 # ===================================================================
 # Operations Handlers
 # ===================================================================
@@ -1423,7 +1247,7 @@ def handle_campaign_resources(event, context):
 
     # Validate accountId filter
     account_filter = params.get("accountId")
-    if account_filter and not re.match(r"^\d{12}$", account_filter):
+    if account_filter and not valid_account(account_filter):
         return _error(400, "INVALID_PARAM", "accountId must be exactly 12 digits.")
 
     # Validate nextToken (base64url JSON of DynamoDB's LastEvaluatedKey)
@@ -1736,7 +1560,7 @@ def handle_test_resource_status(event, context):
         return _error(400, "INVALID_PARAM", "campaignId is required.")
     if status not in _LIFECYCLE_STATUSES:
         return _error(400, "INVALID_PARAM", "status must be PENDING or RESOLVED.")
-    if account_id is not None and not (isinstance(account_id, str) and re.match(r"^\d{12}$", account_id)):
+    if account_id is not None and not valid_account(account_id):
         return _error(400, "INVALID_PARAM", "accountId must be exactly 12 digits.")
     if arns is not None and not (isinstance(arns, list) and 0 < len(arns) <= _LIFECYCLE_MAX_ARNS
                                  and all(isinstance(a, str) and 0 < len(a) <= 2048 for a in arns)):
