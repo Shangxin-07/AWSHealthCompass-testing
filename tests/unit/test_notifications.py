@@ -231,17 +231,29 @@ def test_job_digest_counts_routing_gaps(aws, monkeypatch):
 
 # ---------------------------------------------------------------- API
 
+class FakeCognito:
+    """Two pages of users (moto's Cognito mock needs an extra package CI doesn't install)."""
+    PAGES = [
+        [{"Username": "u1", "Enabled": True, "Attributes": [{"Name": "email", "Value": "person.one@example.org"}]},
+         {"Username": "u2", "Enabled": False, "Attributes": [{"Name": "email", "Value": "disabled@example.org"}]}],
+        [{"Username": "u3", "Enabled": True, "Attributes": [{"Name": "email", "Value": OPS}]},
+         {"Username": "u4", "Enabled": True, "Attributes": []}],
+    ]
+
+    def list_users(self, UserPoolId, AttributesToGet, Limit, PaginationToken=None):
+        i = int(PaginationToken or 0)
+        out = {"Users": self.PAGES[i]}
+        if i + 1 < len(self.PAGES):
+            out["PaginationToken"] = str(i + 1)
+        return out
+
+
 @pytest.fixture()
 def api(aws, monkeypatch):
     r, topic = aws
     monkeypatch.setenv("NOTIFICATIONS_TOPIC_ARN", topic)
     monkeypatch.setenv("OPS_ALERT_EMAIL", OPS)
-    idp = boto3.client("cognito-idp", region_name="us-east-1")
-    pool = idp.create_user_pool(PoolName="compass")["UserPool"]["Id"]
-    for name, email in (("u1", "person.one@example.org"), ("u2", OPS)):
-        idp.admin_create_user(UserPoolId=pool, Username=name,
-                              UserAttributes=[{"Name": "email", "Value": email}])
-    monkeypatch.setenv("USER_POOL_ID", pool)
+    monkeypatch.setenv("USER_POOL_ID", "us-east-1_test")
     spec = importlib.util.spec_from_file_location("dashboard_handlers", os.path.join(ROOT, "lambdas/api/dashboard_handlers.py"))
     dh = importlib.util.module_from_spec(spec)
     sys.modules["dashboard_handlers"] = dh
@@ -251,6 +263,7 @@ def api(aws, monkeypatch):
     nh = importlib.util.module_from_spec(spec2)
     spec2.loader.exec_module(nh)
     nh.dh = dh
+    nh._cognito_client = FakeCognito()
     yield nh, r, topic
     sys.modules.pop("dashboard_handlers", None)
 
@@ -272,7 +285,8 @@ def test_get_lists_recipients_and_suggestions(api):
     nh, r, topic = api
     st, b = call(nh.handle_notifications_get)
     assert st == 200 and b["subscribers"] == [] and b["deadlineDays"] == [14, 3]
-    assert [s["email"] for s in b["suggestions"]] == [OPS, "person.one@example.org"]   # deduped, ops first
+    # deduped, ops first, disabled users and users without an email left out
+    assert [s["email"] for s in b["suggestions"]] == [OPS, "person.one@example.org"]
     assert b["suggestions"][0]["source"] == "Deployment ops address"
 
 
