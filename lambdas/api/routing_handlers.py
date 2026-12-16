@@ -64,6 +64,7 @@ _IMPORT_TTL_SECONDS = 900
 # input size handled per mapping row.
 _SNOW_SYS_ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
 _MAX_SNOW_GROUP_ID_LENGTH = 64
+_MAX_ACCOUNT_NAME_LENGTH = 128  # matches resolve_core.routing._MAX_ACCOUNT_NAME_LEN
 
 CONFIG_TABLE = os.environ.get("CONFIG_TABLE", "compass-config")
 JIRA_SECRET_ARN = os.environ.get("JIRA_SECRET_ARN", "")
@@ -528,8 +529,10 @@ def handle_routing_import(event, context):
         errors = []
         if not validate_account_id_format(account_id):
             errors.append("Invalid account ID (must be 12 digits)")
-        if not jira_project and not snow_group_id:
-            errors.append("Either a JIRA project or a ServiceNow assignment group is required")
+        # A name-only mapping is allowed: it labels the account and routes
+        # to the default (routing.py falls through when there's no target).
+        if not jira_project and not snow_group_id and not mapping.get("account_name"):
+            errors.append("Either a JIRA project, a ServiceNow assignment group or an account name is required")
         if snow_group_id:
             # bound length before format check
             if len(snow_group_id) > _MAX_SNOW_GROUP_ID_LENGTH:
@@ -554,6 +557,8 @@ def handle_routing_import(event, context):
                             "warning": True})
 
         entry = {"accountId": account_id, "jiraProject": jira_project}
+        if mapping.get("account_name"):
+            entry["accountName"] = mapping["account_name"]
         # Carry ServiceNow fields if present
         if mapping.get("snow_assignment_group_id"):
             entry["snowAssignmentGroupId"] = mapping["snow_assignment_group_id"]
@@ -655,6 +660,10 @@ def _parse_json_import(data: str) -> tuple[list[dict], list[str]]:
             "account_id": str(item.get("account_id", item.get("accountId", ""))),
             "jira_project": str(item.get("jira_project", item.get("jiraProject", ""))),
         }
+        # Display name (optional; e.g. from Load from Organizations)
+        account_name = item.get("accountName", item.get("account_name", ""))
+        if isinstance(account_name, str) and account_name.strip():
+            entry["account_name"] = account_name.strip()[:_MAX_ACCOUNT_NAME_LENGTH]
         # ServiceNow fields (optional)
         snow_group_id = item.get("snowAssignmentGroupId", item.get("snow_assignment_group_id", ""))
         if snow_group_id:

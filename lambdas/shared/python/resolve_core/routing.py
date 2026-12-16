@@ -349,13 +349,16 @@ def _resolve_account_routing_targets(
                     _complete_platforms(platforms, config_cache, _fallback_keys(service), key),
                     "account", key, fallback_used=False,
                 )
-            # Item exists but no platform fields
-            logger.warning(
-                "Account routing item has no platform targets — "
-                "error_code=CONFIG_VALIDATION_FAILED "
-                "account_id=%s",
-                affected_account,
-            )
+            # Item exists but no platform fields. A name-only item (account
+            # name from Organizations, no target) is expected: it labels the
+            # account and routes to the default.
+            if not item.get("account_name"):
+                logger.warning(
+                    "Account routing item has no platform targets — "
+                    "error_code=CONFIG_VALIDATION_FAILED "
+                    "account_id=%s",
+                    affected_account,
+                )
 
     # Step 2.5 — Service-based routing
     if isinstance(service, str) and service.strip():

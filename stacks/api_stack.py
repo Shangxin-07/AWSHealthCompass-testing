@@ -168,6 +168,8 @@ class ApiStack(cdk.Stack):
         config_table.grant(
             self.reconciliation_fn,
             "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Scan",
+            # UpdateItem: account names from Organizations (ROUTING#*.account_name).
+            "dynamodb:UpdateItem",
         )
 
         # IAM — self-invoke for time-budget continuations (large orgs).

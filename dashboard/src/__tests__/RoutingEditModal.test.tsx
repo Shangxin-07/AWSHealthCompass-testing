@@ -655,6 +655,41 @@ describe('RoutingEditModal — Save', () => {
     expect(calls).toContain('/config/routing/strategy');
   });
 
+  it('saves Organizations accounts with names even without a project or group', async () => {
+    setupDefaultMocks({
+      '/config/routing': makeRoutingResponse([]),
+      '/config/routing/discover': { accounts: [
+        { accountId: '888888888888', accountName: 'OrgAccount1' },
+        { accountId: '999999999999', accountName: 'OrgAccount2' },
+      ] },
+    });
+    const user = userEvent.setup();
+    const { onSave } = await renderModal({ visible: true });
+    await waitFor(() => expect(screen.getByTestId('load-org-accounts')).toBeInTheDocument());
+    await user.click(screen.getByTestId('load-org-accounts'));
+    await waitFor(() => expect(screen.getByText('OrgAccount1')).toBeInTheDocument());
+    await user.click(screen.getByTestId('save-routing'));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    const importCall = mockApiFetch.mock.calls.find(c => c[0] === '/config/routing/import')!;
+    const sent = JSON.parse(JSON.parse((importCall[1] as any).body).data);
+    expect(sent).toEqual([
+      expect.objectContaining({ accountId: '888888888888', accountName: 'OrgAccount1', jiraProject: '' }),
+      expect.objectContaining({ accountId: '999999999999', accountName: 'OrgAccount2', jiraProject: '' }),
+    ]);
+  });
+
+  it('skips the import when there are no mappings (no "no valid mappings" error)', async () => {
+    setupDefaultMocks({ '/config/routing': makeRoutingResponse([]) });
+    const user = userEvent.setup();
+    const { onSave } = await renderModal({ visible: true });
+    await waitFor(() => expect(screen.getByTestId('save-routing')).toBeInTheDocument());
+    await user.click(screen.getByTestId('save-routing'));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    const calls = mockApiFetch.mock.calls.map(c => c[0]);
+    expect(calls).toContain('/config/routing/default');
+    expect(calls).not.toContain('/config/routing/import');
+  });
+
   it('shows loading state during save', async () => {
     // Make save hang
     let resolveDefault: () => void;
