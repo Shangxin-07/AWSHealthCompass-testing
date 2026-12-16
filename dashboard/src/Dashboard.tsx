@@ -12,7 +12,7 @@ import Badge from '@cloudscape-design/components/badge';
 import Button from '@cloudscape-design/components/button';
 import Select from '@cloudscape-design/components/select';
 import { PAGE_SIZES, loadPageSize, savePageSize } from './pageSize';
-import { AccountsField, AlertTypeField, FilterTile, HeldBack, Highlight, TypeFilterBar, useTypeFilters, type QuickFilter } from './typeFilters';
+import { AccountsField, AlertTypeField, FilterTile, HeldBack, Highlight, LONG_TEXT, TypeFilterBar, useTypeFilters, type QuickFilter } from './typeFilters';
 import { byDate, byText, useSort } from './useSort';
 
 const isCritical = (c: Campaign) => daysLeft(c.deadline) <= 30 && daysLeft(c.deadline) >= 0;
@@ -318,6 +318,7 @@ export default function Dashboard({ campaigns, config, onRefresh, notify, onNavi
           <Button iconName="download" disabled={!filtered.length} onClick={() => downloadCsv('health-events', filtered, CAMPAIGN_CSV)}>
             Download CSV</Button>}>Health Events</Header>}
         items={paged}
+        wrapLines
         {...sort.tableProps}
         onSelectionChange={({ detail: d }) => d.selectedItems[0] && loadDetail(d.selectedItems[0])}
         selectionType="single"
@@ -336,10 +337,10 @@ export default function Dashboard({ campaigns, config, onRefresh, notify, onNavi
         }
         pagination={<Pagination currentPageIndex={page} pagesCount={Math.ceil(filtered.length / pageSize)} onChange={({ detail: d }) => setPage(d.currentPageIndex)} />}
         columnDefinitions={[
-          { id: 'title', header: 'Event', sortingField: 'title', cell: c => <>
+          { id: 'title', header: 'Event', sortingField: 'title', minWidth: 260, cell: c => <div style={LONG_TEXT}>
             <Box><Highlight text={formatTitle(c)} terms={f.codeTerms} /> {c.ticketedResources > 0 && <Badge color="blue">Campaign</Badge>} {c.heldBack && <HeldBack t={c} />}</Box>
             {c.eventTypeCode && <Box variant="small" color="text-body-secondary"><Highlight text={c.eventTypeCode} terms={f.codeTerms} /></Box>}
-          </> },
+          </div> },
           { id: 'service', header: 'Service', cell: c => <Highlight text={c.service} terms={f.serviceTerms} />, sortingField: 'service' },
           { id: 'type', header: 'Type', cell: c => c.hasResources ? 'Resource-level' : 'Account-level' },
           // Resources (AWS Health) and tickets (ITSM) progress separately: a campaign can be

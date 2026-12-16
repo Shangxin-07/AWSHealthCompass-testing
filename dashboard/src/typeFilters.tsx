@@ -30,6 +30,9 @@ export function humanise(kind: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
+/** Long unbroken event codes wrap instead of widening the table. */
+export const LONG_TEXT: React.CSSProperties = { overflowWrap: 'anywhere', wordBreak: 'break-word' };
+
 /** Case-insensitive, and "_" matches " " (display titles use spaces). */
 const norm = (s: string) => s.toLowerCase().replace(/_/g, ' ');
 

@@ -136,8 +136,31 @@ export function formatDays(deadline: string): string {
   return `${d}d`;
 }
 
+// Kept upper case when an event code is turned into words.
+const ACRONYMS = new Set(['acm', 'ami', 'api', 'dns', 'ebs', 'ec2', 'ecs', 'eks', 'emr', 'hwa', 'iam', 'iot', 'ip',
+  'kms', 'mfa', 'os', 'rds', 's3', 'sdk', 'sns', 'sqs', 'ssl', 'sso', 'tls', 'vm', 'vpc', 'vpn', 'waf']);
+
+/** RENEWAL_STATE_CHANGE -> "Renewal state change" (acronyms and versions stay upper case). */
+export function codeWords(kind: string): string {
+  const words = kind.toLowerCase().split('_').filter(Boolean)
+    .map(w => (ACRONYMS.has(w) || /\d/.test(w) ? w.toUpperCase() : w));
+  const s = words.join(' ');
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+/**
+ * Short display name. Stored titles are usually just "SERVICE AWS_SERVICE_KIND"
+ * (the code again), so those become the kind in words: "Renewal state change".
+ * The full code is shown on its own line, and the service in its own column.
+ */
 export function formatTitle(c: Campaign): string {
   if (c.deprecatedVersion) return `${c.service} ${c.deprecatedVersion}`;
-  const cleaned = c.title?.replace(/^AWS_/, '').replace(/_PLANNED_LIFECYCLE_EVENT$/, '').replace(/_/g, ' ');
-  return cleaned && cleaned !== c.service ? cleaned : c.eventTypeCode?.replace(/^AWS_/, '').replace(/_/g, ' ') || c.service;
+  const code = c.eventTypeCode || '';
+  const raw = (c.title || '').trim();
+  const isCode = !raw || raw === code || raw.endsWith(` ${code}`) || /^[A-Z0-9_ ]+$/.test(raw);
+  if (!isCode) return raw;
+  let kind = (code || raw.split(' ').pop() || '').replace(/^AWS_/, '');
+  const svc = `${(c.service || '').toUpperCase()}_`;
+  if (svc !== '_' && kind.startsWith(svc)) kind = kind.slice(svc.length);
+  return codeWords(kind) || c.service;
 }
