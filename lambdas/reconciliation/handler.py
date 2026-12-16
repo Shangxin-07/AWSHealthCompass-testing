@@ -65,6 +65,7 @@ from resolve_core.routing import (
     resolve_routing,
 )
 from resolve_core.tags import normalize_tags
+from resolve_core.account_names import sync_account_names
 
 logger = logging.getLogger("compass")
 logger.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
@@ -124,6 +125,7 @@ _campaigns_table = _dynamodb.Table(_CAMPAIGNS_TABLE)
 _resources_table = _dynamodb.Table(_RESOURCES_TABLE)
 _stats_table = _dynamodb.Table(_STATS_TABLE) if _STATS_TABLE else None
 _config_table = _dynamodb.Table(_CONFIG_TABLE)
+_orgs = boto3.client("organizations")
 _sns_client = boto3.client("sns", region_name=_AWS_REGION)
 _s3_client = boto3.client("s3", region_name=_AWS_REGION)
 _lambda_client = boto3.client("lambda", region_name=_AWS_REGION)
@@ -1183,6 +1185,14 @@ def lambda_handler(event: dict, context: Any) -> dict:
             datetime.now(timezone.utc)
             - timedelta(hours=_DEFAULT_LOOKBACK_HOURS)
         ).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # Step 1a: refresh account display names from Organizations — once per
+    # new run, whether or not the Health API is read. Best effort.
+    if continuation is None:
+        try:
+            sync_account_names(_orgs, _config_table, now_iso)
+        except Exception:  # never let names block reconciliation
+            logger.exception("Account name sync failed")
 
     # Step 1b: "Read Health API events" switch (Configuration; default off).
     # Checked for new runs only — a continuation finishes the run it belongs to.

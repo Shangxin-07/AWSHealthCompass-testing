@@ -328,6 +328,9 @@ export default function RoutingEditModal({ visible, onDismiss, onSave }: Routing
 
   // --- Dirty detection snapshot ---
   const initialSnapshot = useRef<string>('');
+  // Mappings that existed when the modal opened. If there were some and all
+  // were removed, Save still sends the (empty) import so the server can refuse it.
+  const loadedMappingCount = useRef(0);
 
   // --- Load data on modal open ---
   const loadData = useCallback(async () => {
@@ -367,6 +370,7 @@ export default function RoutingEditModal({ visible, onDismiss, onSave }: Routing
       setDefaultSnowGroupId(dsg);
       setDefaultSnowRecordType(dsrt);
       setAccountMappings(mappings);
+      loadedMappingCount.current = mappings.length;
       setTagRoutingEnabled(tre);
       setTagRoutingKey(trk);
       setTagSource(trs);
@@ -644,12 +648,18 @@ export default function RoutingEditModal({ visible, onDismiss, onSave }: Routing
 
     // Step 2+3: Account mappings import + confirm
     try {
+      // A row with only a name (e.g. from Load from Organizations) is kept:
+      // it labels the account in tickets and the dashboard and routes to
+      // the default.
       const validMappings = accountMappings
-        .filter(m => m.account_id && (m.jira_project || m.snow_assignment_group_id))
-        .map(m => ({ accountId: m.account_id, jiraProject: m.jira_project, snowAssignmentGroupId: m.snow_assignment_group_id || undefined }));
+        .filter(m => m.account_id && (m.jira_project || m.snow_assignment_group_id || m.account_name))
+        .map(m => ({ accountId: m.account_id, accountName: m.account_name || undefined,
+                     jiraProject: m.jira_project, snowAssignmentGroupId: m.snow_assignment_group_id || undefined }));
 
-      const importPayload = { format: 'json', data: JSON.stringify(validMappings) };
-      const importResp = await apiFetch('/config/routing/import', { method: 'POST', body: JSON.stringify(importPayload) });
+      // Nothing to save when there are no mappings (and none were loaded):
+      // an empty import is rejected and would only show an error.
+      const importResp = validMappings.length === 0 && loadedMappingCount.current === 0 ? null
+        : await apiFetch('/config/routing/import', { method: 'POST', body: JSON.stringify({ format: 'json', data: JSON.stringify(validMappings) }) });
       // Per-row SNOW failures surface at HTTP 200 in the
       // import response's validationErrors[]/invalid[] — capture them for
       // inline placement keyed by accountId + snow-group field.
