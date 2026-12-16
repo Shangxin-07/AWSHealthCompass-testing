@@ -8,7 +8,8 @@ import Box from '@cloudscape-design/components/box';
 import Alert from '@cloudscape-design/components/alert';
 import Toggle from '@cloudscape-design/components/toggle';
 import Modal from '@cloudscape-design/components/modal';
-import { Highlight, TypeFilterBar, useTypeFilters, type QuickFilter } from './typeFilters';
+import { Highlight, TypeFilterBar, typeHref, useTypeFilters, type QuickFilter } from './typeFilters';
+import Link from '@cloudscape-design/components/link';
 import StatusIndicator from '@cloudscape-design/components/status-indicator';
 import { apiFetch } from './api';
 import { serverErrorMessage } from './errors';
@@ -168,7 +169,8 @@ export default function AlertApprovals({ isAdmin, notify }: Props) {
         columnDefinitions={[
           { id: 'type', header: 'Alert type', cell: t => <>
             <Box fontWeight="bold"><Highlight text={t.eventTypeCode} terms={f.codeTerms} /></Box>
-            <Box variant="small"><Highlight text={t.service} terms={f.serviceTerms} /> · {CATEGORY[t.eventTypeCategory] || t.eventTypeCategory}</Box>
+            <Box variant="small"><Highlight text={t.service} terms={f.serviceTerms} /> · {CATEGORY[t.eventTypeCategory] || t.eventTypeCategory}
+              {' · '}<Link href={typeHref('dashboard', t)} fontSize="body-s" ariaLabel={`View ${t.eventTypeCode} in Health Events`}>View events</Link></Box>
           </> },
           { id: 'status', header: 'Status', cell: t => { const s = approvalLabel(t, whitelist); return <StatusIndicator type={s.type}>{s.text}</StatusIndicator>; } },
           { id: 'campaigns', header: 'Campaigns', cell: t => t.heldBack ? `${t.campaigns} (${t.heldBack} held back)` : t.campaigns },

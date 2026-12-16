@@ -171,6 +171,7 @@ def _format_campaign(item: dict) -> dict:
         "service": service,
         "deprecatedVersion": deprecated_version,
         "eventTypeCode": event_type,
+        "eventTypeCategory": item.get("eventTypeCategory", ""),
         "description": item.get("description", ""),
         "deadline": item.get("startTime", ""),
         "actionability": item.get("actionability", ""),
@@ -194,6 +195,9 @@ def _format_campaign(item: dict) -> dict:
         # collision doesn't leak into the dashboard contract. See
         # resolve_core.constants.TICKETING_LOCK_FIELD — accepted as tech debt, do not rename.
         "ticketingStatus": item.get(TICKETING_LOCK_FIELD),
+        # Held back by the whitelist (dispatch rules) — same rule as Ticket
+        # Delivery's coverage_handlers._held_back_campaigns.
+        "heldBack": item.get("dispatched") is False or item.get(CAMPAIGN_STATE_FIELD) == "FILTERED",
     }
 
 
@@ -252,8 +256,49 @@ def handle_campaigns_list(event, context):
         return _error(500, "SYS_INTERNAL_ERROR", "Failed to read campaigns.")
 
     campaigns = [_format_campaign(item) for item in items]
+    _add_campaign_accounts(campaigns)
     campaigns.sort(key=lambda c: c.get("createdAt", ""), reverse=True)
     return _success(200, campaigns)
+
+
+def _campaign_accounts() -> dict:
+    """campaignId -> sorted account IDs with resources, from the per-account stats.
+
+    One projected scan of the (small) stats table. {} when there's no stats
+    table or the scan fails: callers fall back to affectedAccount.
+    """
+    table = _stats_table()
+    if table is None:
+        return {}
+    out: dict = {}
+    kw = {"ProjectionExpression": "campaignId, accountId, #t", "ExpressionAttributeNames": {"#t": "total"}}
+    try:
+        while True:
+            resp = table.scan(**kw)
+            for it in resp.get("Items", []):
+                acct = it.get("accountId", "")
+                if acct and acct != "unknown" and int(it.get("total", 0) or 0) > 0:
+                    out.setdefault(it.get("campaignId", ""), set()).add(acct)
+            if "LastEvaluatedKey" not in resp:
+                break
+            kw["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
+    except ClientError:
+        logger.exception("Failed to scan campaign stats for account lists")
+        return {}
+    return {cid: sorted(a) for cid, a in out.items()}
+
+
+def _add_campaign_accounts(campaigns: list) -> None:
+    """Add accounts (IDs) and accountNames ({id: name}) to each campaign."""
+    by_campaign = _campaign_accounts()
+    for c in campaigns:
+        accts = by_campaign.get(c["campaignId"])
+        if not accts:   # legacy / never-counted campaign
+            accts = [c["affectedAccount"]] if re.fullmatch(r"\d{12}", c.get("affectedAccount") or "") else []
+        c["accounts"] = accts
+    names = _get_account_names(sorted({a for c in campaigns for a in c["accounts"]}))
+    for c in campaigns:
+        c["accountNames"] = {a: names[a] for a in c["accounts"] if a in names}
 
 
 def _with_account_names(resources: list) -> list:
