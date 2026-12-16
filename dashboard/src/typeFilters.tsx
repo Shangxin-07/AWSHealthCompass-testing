@@ -132,6 +132,8 @@ export interface QuickFilter<T> {
   label: string;
   options: { value: string; label: string }[];
   test: (t: T, value: string) => boolean;
+  /** Items hidden unless this option is chosen (e.g. archived accounts). */
+  hidden?: string;
 }
 
 /**
@@ -140,7 +142,7 @@ export interface QuickFilter<T> {
  * `text` returns the fields the text filter searches for an item (beyond
  * service and event type code).
  */
-export function useTypeFilters<T extends Typed>(all: T[], text: (t: T) => (string | undefined)[] = () => [],
+export function useTypeFilters<T extends Typed>(every: T[], text: (t: T) => (string | undefined)[] = () => [],
                                                 quickFilter?: QuickFilter<T>,
                                                 /** Accounts an item covers; enables the Account filter. */
                                                 accountsOf?: (t: T) => AccountRef[]) {
@@ -154,6 +156,10 @@ export function useTypeFilters<T extends Typed>(all: T[], text: (t: T) => (strin
   });
   useEffect(() => { setHashParams({ service, event: kind, q: filter, show: quick, account }); }, [service, kind, filter, quick, account]);
 
+  const hidden = quickFilter?.hidden;
+  const isHidden = (t: T) => !!hidden && quickFilter!.test(t, hidden);
+  const all = hidden && quick !== hidden ? every.filter(t => !isHidden(t)) : every;
+
   const quickTest = (t: T) => (!quick || !quickFilter || quickFilter.test(t, quick))
     && (!account || !accountsOf || accountsOf(t).some(a => a.id === account));
   const inService = all.filter(t => !service || t.service === service);
@@ -163,7 +169,11 @@ export function useTypeFilters<T extends Typed>(all: T[], text: (t: T) => (strin
   return {
     all, items, inService, active, service, kind, filter, setFilter, quick, setQuick, quickFilter,
     account, setAccount, accountsOf,
-    quickCount: (v: string) => (quickFilter ? all.filter(t => !v || quickFilter.test(t, v)).length : 0),
+    quickCount: (v: string) => (quickFilter
+      ? (v && v === hidden ? every : every.filter(t => !isHidden(t))).filter(t => !v || quickFilter.test(t, v)).length
+      : 0),
+    /** Items the hidden option keeps out of the default view. */
+    hiddenCount: hidden ? every.filter(isHidden).length : 0,
     setService: (v: string) => {
       setService(v);
       // Drop an event choice the new service doesn't have.
@@ -270,6 +280,21 @@ export function accountsSummary(accts: AccountRef[], max = 3): string {
   if (!accts.length) return '—';
   const shown = accts.slice(0, max).map(accountText).join(', ');
   return accts.length > max ? `${shown} +${accts.length - max} more` : shown;
+}
+
+/** Split-panel field: the campaign's accounts, noting archived ones hidden. */
+export function AccountsField({ accounts, archived }: { accounts: AccountRef[]; archived?: string[] }) {
+  const n = archived?.length || 0;
+  return (
+    <div>
+      <Box variant="awsui-key-label">Accounts</Box>
+      {accountsSummary(accounts)}
+      {n > 0 && (
+        <Box variant="small" color="text-body-secondary">
+          {n} archived account{n === 1 ? '' : 's'} hidden (left the organization)
+        </Box>)}
+    </div>
+  );
 }
 
 /** Split-panel field: the campaign's alert type, linked to Alert Approvals. */

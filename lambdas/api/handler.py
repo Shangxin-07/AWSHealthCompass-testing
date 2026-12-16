@@ -993,6 +993,16 @@ _ROUTES[("GET", "/api/config/health-api")] = handle_health_api_get
 _ROUTES[("POST", "/api/config/health-api")] = handle_health_api_set
 _ROUTES[("GET", "/api/accounts")] = handle_accounts_summary
 
+try:
+    from account_archive_handlers import (  # noqa: E402
+        handle_archive, handle_departed_get, handle_restore)
+except ImportError:
+    from lambdas.api.account_archive_handlers import (  # noqa: E402
+        handle_archive, handle_departed_get, handle_restore)
+_ROUTES[("GET", "/api/accounts/departed")] = handle_departed_get
+_ROUTES[("POST", "/api/accounts/archive")] = handle_archive
+_ROUTES[("POST", "/api/accounts/restore")] = handle_restore
+
 # ===================================================================
 # Setup timer endpoints
 # ===================================================================

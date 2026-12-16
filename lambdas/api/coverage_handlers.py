@@ -15,6 +15,11 @@ import time
 import boto3
 from botocore.exceptions import ClientError
 
+try:
+    from resolve_core import account_archive
+except ImportError:  # pragma: no cover — test path fallback
+    from lambdas.shared.python.resolve_core import account_archive
+
 logger = logging.getLogger(__name__)
 
 RESOURCES_TABLE = os.environ.get("RESOURCES_TABLE", "compass-resources")
@@ -95,6 +100,15 @@ def _held_back_campaigns() -> dict:
         kw["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
 
 
+def _archived() -> frozenset:
+    """Archived accounts (left the organization): left out of coverage."""
+    try:
+        return frozenset(account_archive.load_archived(_config_table()))
+    except Exception:  # never let the archive break a page
+        logger.exception("Failed to read archived accounts; none excluded")
+        return frozenset()
+
+
 def _is_held_back(item: dict, held: dict) -> bool:
     return item.get("routedVia") not in _ROUTED and item.get("routedVia") != "error" \
         and item.get("campaignId", "") in held
@@ -122,13 +136,16 @@ def handle_routing_coverage(event, context):
 
     try:
         held = _held_back_campaigns()
+        archived = _archived()
         scan_kwargs = {
-            "ProjectionExpression": "routedVia, campaignId",
+            "ProjectionExpression": "routedVia, campaignId, accountId",
         }
         deadline = time.monotonic() + _SCAN_TIME_BUDGET_S
         while True:
             resp = _resources_table().scan(**scan_kwargs)
             for item in resp.get("Items", []):
+                if item.get("accountId") in archived:
+                    continue
                 total += 1
                 routed_via = item.get("routedVia")
                 if routed_via in _ROUTED:
@@ -197,6 +214,7 @@ def handle_unroutable(event, context):
 
     try:
         held = _held_back_campaigns()
+        archived = _archived()
         scan_kwargs = {
             "ProjectionExpression": "campaignId, trackingKey, entityValue, accountId, routedVia, routingError",
         }
@@ -204,6 +222,8 @@ def handle_unroutable(event, context):
         while True:
             resp = _resources_table().scan(**scan_kwargs)
             for item in resp.get("Items", []):
+                if item.get("accountId") in archived:
+                    continue
                 routed_via = item.get("routedVia")
                 if _is_held_back(item, held):
                     held_count += 1
@@ -298,6 +318,7 @@ def handle_recheck_routing(event, context):
     from resolve_core.routing import derive_routed_via, resolve_routing
 
     held = _held_back_campaigns()
+    archived = _archived()
     pairs: dict = {}
     partial = False
     deadline = time.monotonic() + _SCAN_TIME_BUDGET_S
@@ -306,7 +327,8 @@ def handle_recheck_routing(event, context):
         while True:
             resp = _resources_table().scan(**kw)
             for item in resp.get("Items", []):
-                if item.get("routedVia") in _ROUTED or _is_held_back(item, held):
+                if (item.get("routedVia") in _ROUTED or _is_held_back(item, held)
+                        or item.get("accountId") in archived):
                     continue
                 # Exact rows: a campaign can hold one account's sent (failed)
                 # rows and later held-back rows; only the former are re-checked.

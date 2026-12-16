@@ -15,7 +15,7 @@ from urllib.parse import unquote
 import boto3
 from botocore.exceptions import ClientError
 
-from resolve_core import campaign_stats, test_accounts
+from resolve_core import account_archive, campaign_stats, test_accounts
 
 try:
     from resolve_core.grouping import group_resources
@@ -148,6 +148,30 @@ def _lock_age_seconds(locked_at: str | None) -> float:
 
 def _config_table():
     return _dynamodb.Table(CONFIG_TABLE)
+
+
+# Archived (departed) accounts — read on most requests, so cached briefly
+# per warm Lambda. Archive/restore through this Lambda clears the cache.
+_ARCHIVE_TTL_S = 30
+_archive_cache: dict = {"at": 0.0, "ids": frozenset()}
+
+
+def _archived_ids() -> frozenset:
+    import time
+    now = time.monotonic()
+    if _archive_cache["at"] and now - _archive_cache["at"] < _ARCHIVE_TTL_S:
+        return _archive_cache["ids"]
+    try:
+        ids = frozenset(account_archive.load_archived(_config_table()))
+    except Exception:  # never let the archive break a page
+        logger.exception("Failed to read archived accounts; none hidden")
+        return frozenset()
+    _archive_cache.update(at=now, ids=ids)
+    return ids
+
+
+def _clear_archive_cache() -> None:
+    _archive_cache.update(at=0.0, ids=frozenset())
 
 
 # ===================================================================
@@ -289,13 +313,20 @@ def _campaign_accounts() -> dict:
 
 
 def _add_campaign_accounts(campaigns: list) -> None:
-    """Add accounts (IDs) and accountNames ({id: name}) to each campaign."""
+    """Add accounts (IDs) and accountNames ({id: name}) to each campaign.
+
+    Archived accounts move to archivedAccounts; a campaign whose accounts
+    are all archived is marked archived (hidden by default in the UI).
+    """
     by_campaign = _campaign_accounts()
+    archived = _archived_ids()
     for c in campaigns:
         accts = by_campaign.get(c["campaignId"])
         if not accts:   # legacy / never-counted campaign
             accts = [c["affectedAccount"]] if re.fullmatch(r"\d{12}", c.get("affectedAccount") or "") else []
-        c["accounts"] = accts
+        c["accounts"] = [a for a in accts if a not in archived]
+        c["archivedAccounts"] = [a for a in accts if a in archived]
+        c["archived"] = bool(accts) and not c["accounts"]
     names = _get_account_names(sorted({a for c in campaigns for a in c["accounts"]}))
     for c in campaigns:
         c["accountNames"] = {a: names[a] for a in c["accounts"] if a in names}
@@ -313,16 +344,23 @@ def _stats_table():
     return _dynamodb.Table(STATS_TABLE) if STATS_TABLE else None
 
 
-def _campaign_stats_items(campaign: dict) -> list:
-    """Per-account stats for a campaign, recounting once if never tracked."""
+def _campaign_stats_items(campaign: dict, include_archived: bool = False) -> list:
+    """Per-account stats for a campaign, recounting once if never tracked.
+
+    Archived accounts are left out unless include_archived.
+    """
     table = _stats_table()
     if table is None:
         return []
     try:
-        return campaign_stats.ensure_stats(
+        items = campaign_stats.ensure_stats(
             _dynamodb.Table(RESOURCES_TABLE), table,
             _dynamodb.Table(CAMPAIGNS_TABLE), campaign, _now_iso(),
         )
+        if include_archived:
+            return items
+        archived = _archived_ids()
+        return [it for it in items if it.get("accountId") not in archived]
     except ClientError:
         logger.exception("Failed to read campaign stats for %s",
                          campaign.get("campaignId", "")[:256])
@@ -362,7 +400,11 @@ def handle_campaign_detail(event, context):
         resources, truncated = [], False
 
     # Per-account breakdown from compass-campaign-stats (no full scan).
-    stats = _campaign_stats_items(campaign)
+    stats = _campaign_stats_items(campaign, include_archived=True)
+    archived = _archived_ids()
+    archived_accounts = sorted({it.get("accountId") for it in stats if it.get("accountId") in archived})
+    stats = [it for it in stats if it.get("accountId") not in archived]
+    resources = [r for r in resources if r.get("accountId") not in archived]
     breakdown = {}
     ticketable_accounts = 0
     for it in stats:
@@ -383,6 +425,7 @@ def handle_campaign_detail(event, context):
     # Accounts with unticketed, unresolved resources. Ticket statuses are
     # refreshed by the hourly Sync, so this can briefly overstate.
     result["ticketableAccounts"] = ticketable_accounts
+    result["archivedAccounts"] = archived_accounts
     return _success(200, result)
 
 
@@ -672,17 +715,20 @@ def handle_create_tickets(event, context):
         sns_client = boto3.client("sns")
         s3_client = boto3.client("s3")
         now = _now_iso()
+        archived = _archived_ids()
 
         for g in groups:
             # Idempotency: filter out resources that already have a ticket
+            # Archived accounts (left the organization) are never ticketed.
             unticketed = [r for r in g["resources"]
-                          if not r.get("ticketId") or r.get("ticketId") == "none"]
+                          if (not r.get("ticketId") or r.get("ticketId") == "none")
+                          and r.get("accountId") not in archived]
             if not unticketed:
                 published_groups.append({"label": g["label"], "skipped": True, "reason": "all_ticketed"})
                 continue
 
             # Resolve routing for this group's first account
-            account_ids = list(g.get("account_ids") or set())
+            account_ids = sorted(a for a in (g.get("account_ids") or set()) if a not in archived)
             first_account = account_ids[0] if account_ids else campaign.get("affectedAccount", "")
             routing_result = resolve_account_routing(first_account, routing_cache)
 
