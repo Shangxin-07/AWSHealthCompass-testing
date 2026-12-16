@@ -66,6 +66,7 @@ from resolve_core.routing import (
 )
 from resolve_core.tags import normalize_tags
 from resolve_core.account_names import sync_account_names
+from resolve_core.account_archive import auto_archive
 
 logger = logging.getLogger("compass")
 logger.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
@@ -1193,6 +1194,10 @@ def lambda_handler(event: dict, context: Any) -> dict:
             sync_account_names(_orgs, _config_table, now_iso)
         except Exception:  # never let names block reconciliation
             logger.exception("Account name sync failed")
+        try:
+            auto_archive(_orgs, _config_table, _stats_table, now_iso)
+        except Exception:  # never let archiving block reconciliation
+            logger.exception("Account archive failed")
 
     # Step 1b: "Read Health API events" switch (Configuration; default off).
     # Checked for new runs only — a continuation finishes the run it belongs to.

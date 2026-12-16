@@ -12,7 +12,7 @@ import Badge from '@cloudscape-design/components/badge';
 import Button from '@cloudscape-design/components/button';
 import Select from '@cloudscape-design/components/select';
 import { PAGE_SIZES, loadPageSize, savePageSize } from './pageSize';
-import { AlertTypeField, FilterTile, HeldBack, Highlight, TypeFilterBar, accountsSummary, useTypeFilters, type QuickFilter } from './typeFilters';
+import { AccountsField, AlertTypeField, FilterTile, HeldBack, Highlight, TypeFilterBar, useTypeFilters, type QuickFilter } from './typeFilters';
 import { byDate, byText, useSort } from './useSort';
 
 const isCritical = (c: Campaign) => daysLeft(c.deadline) <= 30 && daysLeft(c.deadline) >= 0;
@@ -25,12 +25,15 @@ export const EVENT_QUICK: QuickFilter<Campaign> = {
     { value: 'pending', label: 'With pending resources' },
     { value: 'ticketed', label: 'Campaigns with tickets' },
     { value: 'heldBack', label: 'Held back by the whitelist' },
+    { value: 'archived', label: 'Archived (accounts left the organization)' },
   ],
   test: (c, v) => v === 'active' ? c.status === 'active'
     : v === 'critical' ? isCritical(c)
     : v === 'pending' ? c.totalResources - c.resolvedResources > 0
     : v === 'ticketed' ? c.ticketedResources > 0
-    : v === 'heldBack' ? !!c.heldBack : true,
+    : v === 'heldBack' ? !!c.heldBack
+    : v === 'archived' ? !!c.archived : true,
+  hidden: 'archived',
 };
 const EVENT_SORT = {
   title: byText<Campaign>(c => formatTitle(c)),
@@ -166,7 +169,8 @@ export default function Dashboard({ campaigns, config, onRefresh, notify, onNavi
                   <div><Box variant="awsui-key-label">Actionability</Box>{detail.actionability}</div>
                   <div><Box variant="awsui-key-label">Scope</Box>{detail.hasResources ? 'Resource-level' : 'Account-level'}</div>
                   <div><Box variant="awsui-key-label">Event ARN</Box><Box variant="code">{detail.eventArn}</Box></div>
-                  <div><Box variant="awsui-key-label">Accounts</Box>{accountsSummary(campaignAccounts(selected && selected.campaignId === detail.campaignId ? selected : detail))}</div>
+                  <AccountsField accounts={campaignAccounts(selected && selected.campaignId === detail.campaignId ? selected : detail)}
+                    archived={detail.archivedAccounts ?? selected?.archivedAccounts} />
                   <AlertTypeField t={detail} heldBack={detail.heldBack ?? selected?.heldBack} />
                 </ColumnLayout>
                 <Box variant="awsui-key-label">Description</Box>
@@ -231,11 +235,13 @@ export default function Dashboard({ campaigns, config, onRefresh, notify, onNavi
     finally { setLoadingMore(false); }
   };
 
-  const active = campaigns.filter(c => c.status === 'active').length;
-  const critical = campaigns.filter(isCritical).length;
-  const pendingRes = campaigns.reduce((s, c) => s + c.totalResources - c.resolvedResources, 0);
+  // Tiles count what's shown by default: campaigns of archived accounts are hidden.
+  const live = campaigns.filter(c => !c.archived);
+  const active = live.filter(c => c.status === 'active').length;
+  const critical = live.filter(isCritical).length;
+  const pendingRes = live.reduce((s, c) => s + c.totalResources - c.resolvedResources, 0);
   // Campaigns that have at least one ticket (any status), not campaign state.
-  const withTickets = campaigns.filter(c => c.ticketedResources > 0).length;
+  const withTickets = live.filter(c => c.ticketedResources > 0).length;
 
   // Platform-aware setup-alert readiness, driven by the resolved
   // platforms array (not the JIRA-only scalar). For a SNOW-only deployment,

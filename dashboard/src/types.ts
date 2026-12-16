@@ -19,11 +19,16 @@ export interface Campaign {
   /** Accounts with resources in the campaign, and their names (list endpoint). */
   accounts?: string[];
   accountNames?: Record<string, string>;
+  /** Accounts archived (left the organization): hidden, never ticketed. */
+  archivedAccounts?: string[];
+  /** Every account of the campaign is archived (hidden by default). */
+  archived?: boolean;
 }
 
 /** The campaign's accounts as {id, name} (falls back to affectedAccount). */
 export function campaignAccounts(c: Campaign): { id: string; name?: string }[] {
-  const ids = c.accounts && c.accounts.length ? c.accounts : (c.affectedAccount ? [c.affectedAccount] : []);
+  const ids = c.accounts && (c.accounts.length || c.archivedAccounts?.length)
+    ? c.accounts : (c.affectedAccount ? [c.affectedAccount] : []);
   return ids.map(id => ({ id, name: c.accountNames?.[id] }));
 }
 

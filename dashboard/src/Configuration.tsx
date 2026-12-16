@@ -6,6 +6,7 @@ import ConfigurationWizard from './ConfigurationWizard';
 import ConfigurationSummary from './ConfigurationSummary';
 import SpaceBetween from '@cloudscape-design/components/space-between';
 import HealthApiToggle from './HealthApiToggle';
+import DepartedAccounts from './DepartedAccounts';
 import SnowTicketFields from './SnowTicketFields';
 
 interface Props {
@@ -81,6 +82,7 @@ export default function Configuration({ config, onSave }: Props) {
       />
       {(config.platforms || []).includes('servicenow') && config.servicenow?.validated && <SnowTicketFields />}
       <HealthApiToggle />
+      <DepartedAccounts />
     </SpaceBetween>
   );
 }

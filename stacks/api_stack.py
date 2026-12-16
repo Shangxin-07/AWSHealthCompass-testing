@@ -871,7 +871,12 @@ class ApiStack(cdk.Stack):
 
         # /api/test/route (dry-run routing test)
         api_root.add_resource("system").add_resource("status").add_method("GET", integration, **auth_opts)
-        api_root.add_resource("accounts").add_method("GET", integration, **auth_opts)
+        accounts_api = api_root.add_resource("accounts")
+        accounts_api.add_method("GET", integration, **auth_opts)
+        # Accounts that left the organization: preview / archive / restore
+        accounts_api.add_resource("departed").add_method("GET", integration, **auth_opts)
+        accounts_api.add_resource("archive").add_method("POST", integration, **auth_opts)
+        accounts_api.add_resource("restore").add_method("POST", integration, **auth_opts)
 
         # Alert Approvals (whitelist of Health alert types sent to the ITSM)
         alerts = api_root.add_resource("alerts")

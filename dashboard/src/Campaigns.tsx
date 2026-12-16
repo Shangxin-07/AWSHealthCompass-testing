@@ -15,7 +15,7 @@ import { formatTitle, formatDays, daysLeft, campaignAccounts } from './types';
 import { apiFetch } from './api';
 import { usePlatformLabels } from './PlatformContext';
 import { accountLabel, TicketLink, ticketsSummary } from './uiHelpers';
-import { AlertTypeField, FilterTile, HeldBack, Highlight, TypeFilterBar, accountsSummary, useTypeFilters, type QuickFilter } from './typeFilters';
+import { AccountsField, AlertTypeField, FilterTile, HeldBack, Highlight, TypeFilterBar, useTypeFilters, type QuickFilter } from './typeFilters';
 import { byDate, byText, useSort } from './useSort';
 
 const atRisk = (c: Campaign) => daysLeft(c.deadline) <= 30 && daysLeft(c.deadline) >= 0;
@@ -27,11 +27,14 @@ export const CAMPAIGN_QUICK: QuickFilter<Campaign> = {
     { value: 'closed', label: 'With closed tickets' },
     { value: 'atRisk', label: 'At risk (<30d)' },
     { value: 'heldBack', label: 'Held back by the whitelist' },
+    { value: 'archived', label: 'Archived (accounts left the organization)' },
   ],
   test: (c, v) => v === 'ticketed' ? c.ticketedResources > 0
     : v === 'closed' ? (c.ticketsClosedResources || 0) > 0
     : v === 'atRisk' ? atRisk(c)
-    : v === 'heldBack' ? !!c.heldBack : true,
+    : v === 'heldBack' ? !!c.heldBack
+    : v === 'archived' ? !!c.archived : true,
+  hidden: 'archived',
 };
 const CAMPAIGN_SORT = {
   title: byText<Campaign>(c => formatTitle(c)),
@@ -67,7 +70,8 @@ export default function Campaigns({ campaigns, config, onRefresh, notify, onSync
               <div><Box variant="awsui-key-label">Deadline</Box>{detail.deadline || 'None'}</div>
               <div><Box variant="awsui-key-label">Resources resolved</Box>{detail.totalResources > 0 ? `${detail.resolvedResources}/${detail.totalResources} (${Math.round((detail.resolvedResources / detail.totalResources) * 100)}%)` : '—'}</div>
               <div><Box variant="awsui-key-label">Tickets</Box>{ticketsSummary(detail.ticketsClosed ?? detail.ticketsClosedResources, detail.ticketsCreated ?? detail.ticketedResources)}</div>
-              <div><Box variant="awsui-key-label">Accounts</Box>{accountsSummary(campaignAccounts(selected && selected.campaignId === detail.campaignId ? selected : detail))}</div>
+              <AccountsField accounts={campaignAccounts(selected && selected.campaignId === detail.campaignId ? selected : detail)}
+                archived={detail.archivedAccounts ?? selected?.archivedAccounts} />
               <AlertTypeField t={detail} heldBack={detail.heldBack ?? selected?.heldBack} />
             </ColumnLayout>
             {detail.resources && detail.resources.length > 0 && (
@@ -92,9 +96,11 @@ export default function Campaigns({ campaigns, config, onRefresh, notify, onSync
     }
   }, [selected, detail]);
 
-  const totalTicketed = campaigns.reduce((s, c) => s + c.ticketedResources, 0);
-  const totalClosed = campaigns.reduce((s, c) => s + (c.ticketsClosedResources || 0), 0);
-  const atRiskCount = campaigns.filter(atRisk).length;
+  // Tiles count what's shown by default: campaigns of archived accounts are hidden.
+  const live = campaigns.filter(c => !c.archived);
+  const totalTicketed = live.reduce((s, c) => s + c.ticketedResources, 0);
+  const totalClosed = live.reduce((s, c) => s + (c.ticketsClosedResources || 0), 0);
+  const atRiskCount = live.filter(atRisk).length;
 
   // Per-account totals across active campaigns, from the per-account stats
   // (the campaign list has no per-account data; using affectedAccount
@@ -114,7 +120,7 @@ export default function Campaigns({ campaigns, config, onRefresh, notify, onSync
 
       <ColumnLayout columns={4} variant="text-grid">
         {/* Tiles filter the Campaigns view (switching to it if needed). */}
-        <FilterTile label="Active Campaigns" value={campaigns.length} active={view === 'campaigns' && !f.quick}
+        <FilterTile label="Active Campaigns" value={live.length} active={view === 'campaigns' && !f.quick}
           onClick={() => { setView('campaigns'); f.setQuick(''); }} />
         <FilterTile label="Tickets" value={totalTicketed} {...tile('ticketed')}
           onClick={() => { setView('campaigns'); tile('ticketed').onClick(); }} />
