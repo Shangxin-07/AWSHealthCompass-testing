@@ -47,6 +47,7 @@ from resolve_core.resources import derive_tracking_key, write_resources, update_
 from resolve_core.tags import normalize_tags
 from resolve_core.dispatch import evaluate_dispatch, load_dispatch_config
 from resolve_core.routing import resolve_routing, derive_routed_via
+from resolve_core.account_archive import is_archived
 
 logger = logging.getLogger("compass")
 logger.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
@@ -792,6 +793,11 @@ def lambda_handler(event: dict, context: Any) -> dict:
         )
 
         # --- (m) PUBLISH TO SNS ---
+        # Archived accounts (left the organization) are recorded, never ticketed.
+        if is_archived(_config_table, affected_account):
+            logger.info("Not published — account archived — campaign_id=%s event_arn=%s",
+                        _sanitize_log(campaign_id), event_arn)
+            return _SUCCESS
         _publish_to_sns(std_event, campaign_id)
 
         logger.info(

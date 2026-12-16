@@ -77,16 +77,18 @@ export default function DepartedAccounts() {
 
   const departed = data?.departed ?? [];
   const archived = data?.archived ?? [];
-  const departedResources = departed.reduce((n, d) => n + d.resources, 0);
+  // Archive all leaves restored accounts alone (each has its own Archive).
+  const bulk = departed.filter(d => !d.restored);
+  const departedResources = bulk.reduce((n, d) => n + d.resources, 0);
 
   return (
     <Container header={
       <Header variant="h2"
         description="Accounts with Health events that AWS Organizations no longer lists as active. Archived accounts are hidden from every page and never ticketed. The daily job archives newly departed accounts by itself."
-        actions={isAdmin && departed.length > 0 && (
+        actions={isAdmin && bulk.length > 0 && (
           <Button variant="primary" loading={busy} disabled={!data?.orgAvailable}
             onClick={() => setConfirmAll(true)}>
-            Archive all ({departed.length})
+            Archive all ({bulk.length})
           </Button>)}>
         Accounts that left the organization
       </Header>}>
@@ -112,7 +114,7 @@ export default function DepartedAccounts() {
             { id: 'status', header: 'Organization status', cell: r => statusText(r.orgStatus) },
             { id: 'campaigns', header: 'Campaigns', cell: r => r.campaigns },
             { id: 'resources', header: 'Resources', cell: r => r.resources },
-            { id: 'note', header: '', cell: r => (r.restored ? 'Restored earlier: the daily job leaves it be' : '') },
+            { id: 'note', header: '', cell: r => (r.restored ? 'Restored earlier: kept visible until archived on its own' : '') },
             ...(isAdmin ? [{ id: 'act', header: '', cell: (r: DepartedRow) => (
               <Button variant="inline-link" disabled={busy} ariaLabel={`Archive ${r.accountId}`}
                 onClick={() => archiveOne(r.accountId)}>Archive</Button>) }] : []),
@@ -141,7 +143,7 @@ export default function DepartedAccounts() {
       </SpaceBetween>
 
       <Modal visible={confirmAll} onDismiss={() => setConfirmAll(false)}
-        header={`Archive ${departed.length} departed account${departed.length === 1 ? '' : 's'}?`}
+        header={`Archive ${bulk.length} departed account${bulk.length === 1 ? '' : 's'}?`}
         footer={<Box float="right"><SpaceBetween direction="horizontal" size="xs">
           <Button variant="link" onClick={() => setConfirmAll(false)}>Cancel</Button>
           <Button variant="primary" loading={busy} onClick={archiveAll}>Archive all</Button>
