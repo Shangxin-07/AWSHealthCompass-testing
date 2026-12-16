@@ -58,8 +58,10 @@ def _scan(table, **kw) -> List[dict]:
 def _dispatch_state() -> tuple:
     """(preset item, list of rule items)."""
     cfg = dh._config_table()
-    preset = cfg.get_item(Key={"pk": "DISPATCH_PRESET"}).get("Item") or {}
-    rules = _scan(cfg, FilterExpression="begins_with(pk, :p)",
+    # Consistent reads: bulk approve sends straight after approving, and an
+    # eventually-consistent read could still miss the new rule (NOT_APPROVED).
+    preset = cfg.get_item(Key={"pk": "DISPATCH_PRESET"}, ConsistentRead=True).get("Item") or {}
+    rules = _scan(cfg, FilterExpression="begins_with(pk, :p)", ConsistentRead=True,
                   ExpressionAttributeValues={":p": "DISPATCH_RULE#"})
     rules.sort(key=lambda r: r.get("rule_id", ""))
     return preset, rules

@@ -47,7 +47,9 @@ import StatusIndicator from '@cloudscape-design/components/status-indicator';
 import Alert from '@cloudscape-design/components/alert';
 import Popover from '@cloudscape-design/components/popover';
 import type { Campaign, Resource, GroupData, OnboardingConfig, OrphanStatus } from './types';
-import { formatTitle, formatDays, daysLeft, campaignAccounts } from './types';
+import { formatTitle, daysLeft, campaignAccounts } from './types';
+import { DeadlineText, campaignDone } from './deadline';
+import { CAMPAIGN_CSV, downloadCsv } from './csv';
 import { apiFetch } from './api';
 import { usePlatformLabels } from './PlatformContext';
 import { resolvePlatformContext } from './platformResolver';
@@ -165,7 +167,7 @@ export default function Dashboard({ campaigns, config, onRefresh, notify, onNavi
               <SpaceBetween size="s">
                 <ColumnLayout columns={2}>
                   <div><Box variant="awsui-key-label">Service</Box>{detail.service}</div>
-                  <div><Box variant="awsui-key-label">Deadline</Box>{detail.deadline || 'None'}</div>
+                  <div><Box variant="awsui-key-label">Deadline</Box><DeadlineText deadline={detail.deadline} done={campaignDone(detail)} withDate /></div>
                   <div><Box variant="awsui-key-label">Actionability</Box>{detail.actionability}</div>
                   <div><Box variant="awsui-key-label">Scope</Box>{detail.hasResources ? 'Resource-level' : 'Account-level'}</div>
                   <div><Box variant="awsui-key-label">Event ARN</Box><Box variant="code">{detail.eventArn}</Box></div>
@@ -312,7 +314,9 @@ export default function Dashboard({ campaigns, config, onRefresh, notify, onNavi
       </ColumnLayout>
 
       <Table
-        header={<Header counter={f.counter}>Health Events</Header>}
+        header={<Header counter={f.counter} actions={
+          <Button iconName="download" disabled={!filtered.length} onClick={() => downloadCsv('health-events', filtered, CAMPAIGN_CSV)}>
+            Download CSV</Button>}>Health Events</Header>}
         items={paged}
         {...sort.tableProps}
         onSelectionChange={({ detail: d }) => d.selectedItems[0] && loadDetail(d.selectedItems[0])}
@@ -342,7 +346,7 @@ export default function Dashboard({ campaigns, config, onRefresh, notify, onNavi
           // complete in the ITSM while Health still reports its resources pending.
           { id: 'resources', header: 'Resources resolved', cell: c => c.hasResources ? `${c.resolvedResources}/${c.totalResources}` : '—' },
           { id: 'tickets', header: 'Tickets', cell: c => ticketsSummary(c.ticketsClosed ?? c.ticketsClosedResources, c.ticketsCreated ?? c.ticketedResources) },
-          { id: 'deadline', header: 'Deadline', cell: c => formatDays(c.deadline), sortingField: 'deadline' },
+          { id: 'deadline', header: 'Deadline', cell: c => <DeadlineText deadline={c.deadline} done={campaignDone(c)} />, sortingField: 'deadline' },
           { id: 'actionability', header: 'Action', cell: c => c.actionability === 'ACTION_REQUIRED'
             ? <StatusIndicator type="warning">Required</StatusIndicator>
             : <StatusIndicator type="info">May be required</StatusIndicator> },
