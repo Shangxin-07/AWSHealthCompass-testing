@@ -119,7 +119,9 @@ def handle_archive(event, context):
 
     by_id = {d["accountId"]: d for d in departed}
     if archive_all:
-        targets, refused = departed, []
+        # A restored account was kept visible on purpose: only its own
+        # Archive action archives it again, never the bulk one.
+        targets = [d for d in departed if d["accountId"] not in records]
     else:
         targets = [by_id[a] for a in ids if a in by_id]
         refused = [a for a in ids if a not in by_id and a not in archived_ids]

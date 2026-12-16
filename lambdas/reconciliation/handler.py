@@ -66,7 +66,7 @@ from resolve_core.routing import (
 )
 from resolve_core.tags import normalize_tags
 from resolve_core.account_names import sync_account_names
-from resolve_core.account_archive import auto_archive
+from resolve_core.account_archive import auto_archive, is_archived
 
 logger = logging.getLogger("compass")
 logger.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
@@ -1058,11 +1058,16 @@ def _process_account_detail(detail: dict, config: dict, now: str) -> str:
                     dispatch=dispatch_result,
                     now=now,
                 )
-                _publish_to_sns(std_event, campaign_id)
-                logger.info(
-                    "Reconciliation published — campaign_id=%s",
-                    _sanitize_log(campaign_id),
-                )
+                if is_archived(_config_table, affected_account):
+                    # Left the organization: recorded, never ticketed.
+                    logger.info("Reconciliation not published — account archived — campaign_id=%s",
+                                _sanitize_log(campaign_id))
+                else:
+                    _publish_to_sns(std_event, campaign_id)
+                    logger.info(
+                        "Reconciliation published — campaign_id=%s",
+                        _sanitize_log(campaign_id),
+                    )
             else:
                 _update_campaign_dispatch(
                     campaign_id, True, dispatch_result, now,
