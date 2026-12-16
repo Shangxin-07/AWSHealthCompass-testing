@@ -65,7 +65,7 @@ describe('Campaigns filters', () => {
     evt.selectOptionByValue('RENEWAL_STATE_CHANGE');
     await waitFor(() => expect(rows()).toBe(1));
     // Highlighted in the display title (spaces) and the code (underscores).
-    expect(marks()).toEqual(expect.arrayContaining(['RENEWAL STATE CHANGE', 'RENEWAL_STATE_CHANGE', 'ACM']));
+    expect(marks()).toEqual(expect.arrayContaining(['Renewal state change', 'RENEWAL_STATE_CHANGE', 'ACM']));
 
     fireEvent.click(screen.getByText('Clear filters'));
     await waitFor(() => expect(rows()).toBe(4));

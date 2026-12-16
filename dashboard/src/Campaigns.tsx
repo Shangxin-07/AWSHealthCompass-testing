@@ -17,7 +17,7 @@ import { ACCOUNT_CSV, CAMPAIGN_CSV, downloadCsv } from './csv';
 import { apiFetch } from './api';
 import { usePlatformLabels } from './PlatformContext';
 import { accountLabel, TicketLink, ticketsSummary } from './uiHelpers';
-import { AccountsField, AlertTypeField, FilterTile, HeldBack, Highlight, TypeFilterBar, useTypeFilters, type QuickFilter } from './typeFilters';
+import { AccountsField, AlertTypeField, FilterTile, HeldBack, Highlight, LONG_TEXT, TypeFilterBar, useTypeFilters, type QuickFilter } from './typeFilters';
 import { byDate, byText, useSort } from './useSort';
 
 const atRisk = (c: Campaign) => daysLeft(c.deadline) <= 30 && daysLeft(c.deadline) >= 0;
@@ -144,6 +144,7 @@ export default function Campaigns({ campaigns, config, onRefresh, notify, onSync
       {view === 'campaigns' && (
         <Table
           items={sort.sorted}
+          wrapLines
           {...sort.tableProps}
           header={<Header variant="h2" counter={f.counter} actions={
             <Button iconName="download" disabled={!sort.sorted.length} onClick={() => downloadCsv('campaigns', sort.sorted, CAMPAIGN_CSV)}>
@@ -152,10 +153,10 @@ export default function Campaigns({ campaigns, config, onRefresh, notify, onSync
           onSelectionChange={({ detail: d }) => d.selectedItems[0] && loadDetail(d.selectedItems[0])}
           selectionType="single" selectedItems={selected ? [selected] : []}
           columnDefinitions={[
-            { id: 'title', header: 'Campaign', sortingField: 'title', cell: c => <>
+            { id: 'title', header: 'Campaign', sortingField: 'title', minWidth: 260, cell: c => <div style={LONG_TEXT}>
               <Box><Highlight text={formatTitle(c)} terms={f.codeTerms} /> {c.heldBack && <HeldBack t={c} />}</Box>
               {c.eventTypeCode && <Box variant="small" color="text-body-secondary"><Highlight text={c.eventTypeCode} terms={f.codeTerms} /></Box>}
-            </> },
+            </div> },
             { id: 'service', header: 'Service', sortingField: 'service', cell: c => <Highlight text={c.service} terms={f.serviceTerms} /> },
             { id: 'progress', header: 'Resources resolved', cell: c => c.hasResources
               ? <ProgressBar value={c.totalResources > 0 ? (c.resolvedResources / c.totalResources) * 100 : 0}

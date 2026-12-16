@@ -9,7 +9,7 @@ import Alert from '@cloudscape-design/components/alert';
 import Toggle from '@cloudscape-design/components/toggle';
 import Modal from '@cloudscape-design/components/modal';
 import Checkbox from '@cloudscape-design/components/checkbox';
-import { Highlight, TypeFilterBar, typeHref, useTypeFilters, type QuickFilter } from './typeFilters';
+import { Highlight, LONG_TEXT, TypeFilterBar, typeHref, useTypeFilters, type QuickFilter } from './typeFilters';
 import Link from '@cloudscape-design/components/link';
 import StatusIndicator from '@cloudscape-design/components/status-indicator';
 import { apiFetch } from './api';
@@ -236,6 +236,7 @@ export default function AlertApprovals({ isAdmin, notify }: Props) {
           Alert types</Header>}
         filter={<TypeFilterBar f={f} noun="alert type" placeholder="Filter by service or event type" />}
         items={items}
+        wrapLines
         trackBy={typeKey}
         {...(canBulk ? {
           selectionType: 'multi' as const,
@@ -249,11 +250,11 @@ export default function AlertApprovals({ isAdmin, notify }: Props) {
           },
         } : {})}
         columnDefinitions={[
-          { id: 'type', header: 'Alert type', cell: t => <>
+          { id: 'type', header: 'Alert type', minWidth: 260, cell: t => <div style={LONG_TEXT}>
             <Box fontWeight="bold"><Highlight text={t.eventTypeCode} terms={f.codeTerms} /></Box>
             <Box variant="small"><Highlight text={t.service} terms={f.serviceTerms} /> · {CATEGORY[t.eventTypeCategory] || t.eventTypeCategory}
               {' · '}<Link href={typeHref('dashboard', t)} fontSize="body-s" ariaLabel={`View ${t.eventTypeCode} in Health Events`}>View events</Link></Box>
-          </> },
+          </div> },
           { id: 'status', header: 'Status', cell: t => { const s = approvalLabel(t, whitelist); return <StatusIndicator type={s.type}>{s.text}</StatusIndicator>; } },
           { id: 'campaigns', header: 'Campaigns', cell: t => t.heldBack ? `${t.campaigns} (${t.heldBack} held back)` : t.campaigns },
           { id: 'accounts', header: 'Accounts', cell: t => t.accounts },
