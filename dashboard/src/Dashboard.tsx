@@ -12,7 +12,7 @@ import Badge from '@cloudscape-design/components/badge';
 import Button from '@cloudscape-design/components/button';
 import Select from '@cloudscape-design/components/select';
 import { PAGE_SIZES, loadPageSize, savePageSize } from './pageSize';
-import { FilterTile, Highlight, TypeFilterBar, useTypeFilters, type QuickFilter } from './typeFilters';
+import { AlertTypeField, FilterTile, HeldBack, Highlight, TypeFilterBar, accountsSummary, useTypeFilters, type QuickFilter } from './typeFilters';
 import { byDate, byText, useSort } from './useSort';
 
 const isCritical = (c: Campaign) => daysLeft(c.deadline) <= 30 && daysLeft(c.deadline) >= 0;
@@ -24,11 +24,13 @@ export const EVENT_QUICK: QuickFilter<Campaign> = {
     { value: 'critical', label: 'Critical (<30d)' },
     { value: 'pending', label: 'With pending resources' },
     { value: 'ticketed', label: 'Campaigns with tickets' },
+    { value: 'heldBack', label: 'Held back by the whitelist' },
   ],
   test: (c, v) => v === 'active' ? c.status === 'active'
     : v === 'critical' ? isCritical(c)
     : v === 'pending' ? c.totalResources - c.resolvedResources > 0
-    : v === 'ticketed' ? c.ticketedResources > 0 : true,
+    : v === 'ticketed' ? c.ticketedResources > 0
+    : v === 'heldBack' ? !!c.heldBack : true,
 };
 const EVENT_SORT = {
   title: byText<Campaign>(c => formatTitle(c)),
@@ -42,7 +44,7 @@ import StatusIndicator from '@cloudscape-design/components/status-indicator';
 import Alert from '@cloudscape-design/components/alert';
 import Popover from '@cloudscape-design/components/popover';
 import type { Campaign, Resource, GroupData, OnboardingConfig, OrphanStatus } from './types';
-import { formatTitle, formatDays, daysLeft } from './types';
+import { formatTitle, formatDays, daysLeft, campaignAccounts } from './types';
 import { apiFetch } from './api';
 import { usePlatformLabels } from './PlatformContext';
 import { resolvePlatformContext } from './platformResolver';
@@ -68,7 +70,7 @@ export default function Dashboard({ campaigns, config, onRefresh, notify, onNavi
   const labels = usePlatformLabels();
   const [page, setPage] = useState(1);
   // Same Service / Event / text filters as Alert Approvals and Campaigns.
-  const f = useTypeFilters<Campaign>(campaigns, c => [formatTitle(c), c.title, c.deprecatedVersion], EVENT_QUICK);
+  const f = useTypeFilters<Campaign>(campaigns, c => [formatTitle(c), c.title, c.deprecatedVersion], EVENT_QUICK, campaignAccounts);
   const sort = useSort(f.items, EVENT_SORT);
   useEffect(() => { setPage(1); }, [f.service, f.kind, f.filter, f.quick, sort.tableProps.sortingColumn?.sortingField, sort.tableProps.sortingDescending]);
   const tile = (v: string) => ({ active: f.quick === v, onClick: () => f.setQuick(f.quick === v ? '' : v) });
@@ -164,7 +166,8 @@ export default function Dashboard({ campaigns, config, onRefresh, notify, onNavi
                   <div><Box variant="awsui-key-label">Actionability</Box>{detail.actionability}</div>
                   <div><Box variant="awsui-key-label">Scope</Box>{detail.hasResources ? 'Resource-level' : 'Account-level'}</div>
                   <div><Box variant="awsui-key-label">Event ARN</Box><Box variant="code">{detail.eventArn}</Box></div>
-                  <div><Box variant="awsui-key-label">Account</Box>{detail.affectedAccount}</div>
+                  <div><Box variant="awsui-key-label">Accounts</Box>{accountsSummary(campaignAccounts(selected && selected.campaignId === detail.campaignId ? selected : detail))}</div>
+                  <AlertTypeField t={detail} heldBack={detail.heldBack ?? selected?.heldBack} />
                 </ColumnLayout>
                 <Box variant="awsui-key-label">Description</Box>
                 <Box variant="p">{detail.description}</Box>
@@ -324,7 +327,7 @@ export default function Dashboard({ campaigns, config, onRefresh, notify, onNavi
         pagination={<Pagination currentPageIndex={page} pagesCount={Math.ceil(filtered.length / pageSize)} onChange={({ detail: d }) => setPage(d.currentPageIndex)} />}
         columnDefinitions={[
           { id: 'title', header: 'Event', sortingField: 'title', cell: c => <>
-            <Box><Highlight text={formatTitle(c)} terms={f.codeTerms} /> {c.ticketedResources > 0 && <Badge color="blue">Campaign</Badge>}</Box>
+            <Box><Highlight text={formatTitle(c)} terms={f.codeTerms} /> {c.ticketedResources > 0 && <Badge color="blue">Campaign</Badge>} {c.heldBack && <HeldBack t={c} />}</Box>
             {c.eventTypeCode && <Box variant="small" color="text-body-secondary"><Highlight text={c.eventTypeCode} terms={f.codeTerms} /></Box>}
           </> },
           { id: 'service', header: 'Service', cell: c => <Highlight text={c.service} terms={f.serviceTerms} />, sortingField: 'service' },

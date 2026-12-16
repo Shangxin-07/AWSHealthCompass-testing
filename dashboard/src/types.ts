@@ -13,6 +13,18 @@ export interface Campaign {
   resourcesTruncated?: boolean;
   /** Accounts with unticketed, unresolved resources (from per-account stats). */
   ticketableAccounts?: number;
+  eventTypeCategory?: string;
+  /** Held back by the whitelist (not sent to the ITSM). */
+  heldBack?: boolean;
+  /** Accounts with resources in the campaign, and their names (list endpoint). */
+  accounts?: string[];
+  accountNames?: Record<string, string>;
+}
+
+/** The campaign's accounts as {id, name} (falls back to affectedAccount). */
+export function campaignAccounts(c: Campaign): { id: string; name?: string }[] {
+  const ids = c.accounts && c.accounts.length ? c.accounts : (c.affectedAccount ? [c.affectedAccount] : []);
+  return ids.map(id => ({ id, name: c.accountNames?.[id] }));
 }
 
 export interface Resource {

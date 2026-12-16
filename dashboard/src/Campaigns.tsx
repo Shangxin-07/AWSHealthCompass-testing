@@ -11,11 +11,11 @@ import StatusIndicator from '@cloudscape-design/components/status-indicator';
 import SegmentedControl from '@cloudscape-design/components/segmented-control';
 import Button from '@cloudscape-design/components/button';
 import type { Campaign, OnboardingConfig } from './types';
-import { formatTitle, formatDays, daysLeft } from './types';
+import { formatTitle, formatDays, daysLeft, campaignAccounts } from './types';
 import { apiFetch } from './api';
 import { usePlatformLabels } from './PlatformContext';
 import { accountLabel, TicketLink, ticketsSummary } from './uiHelpers';
-import { FilterTile, Highlight, TypeFilterBar, useTypeFilters, type QuickFilter } from './typeFilters';
+import { AlertTypeField, FilterTile, HeldBack, Highlight, TypeFilterBar, accountsSummary, useTypeFilters, type QuickFilter } from './typeFilters';
 import { byDate, byText, useSort } from './useSort';
 
 const atRisk = (c: Campaign) => daysLeft(c.deadline) <= 30 && daysLeft(c.deadline) >= 0;
@@ -26,10 +26,12 @@ export const CAMPAIGN_QUICK: QuickFilter<Campaign> = {
     { value: 'ticketed', label: 'With tickets' },
     { value: 'closed', label: 'With closed tickets' },
     { value: 'atRisk', label: 'At risk (<30d)' },
+    { value: 'heldBack', label: 'Held back by the whitelist' },
   ],
   test: (c, v) => v === 'ticketed' ? c.ticketedResources > 0
     : v === 'closed' ? (c.ticketsClosedResources || 0) > 0
-    : v === 'atRisk' ? atRisk(c) : true,
+    : v === 'atRisk' ? atRisk(c)
+    : v === 'heldBack' ? !!c.heldBack : true,
 };
 const CAMPAIGN_SORT = {
   title: byText<Campaign>(c => formatTitle(c)),
@@ -45,7 +47,7 @@ export default function Campaigns({ campaigns, config, onRefresh, notify, onSync
   const [selected, setSelected] = useState<Campaign | null>(null);
   const [detail, setDetail] = useState<Campaign | null>(null);
   // Same Service / Event / text filters as Alert Approvals (Campaigns view).
-  const f = useTypeFilters<Campaign>(campaigns, c => [formatTitle(c), c.title, c.deprecatedVersion], CAMPAIGN_QUICK);
+  const f = useTypeFilters<Campaign>(campaigns, c => [formatTitle(c), c.title, c.deprecatedVersion], CAMPAIGN_QUICK, campaignAccounts);
   const sort = useSort(f.items, CAMPAIGN_SORT);
   const tile = (v: string) => ({ active: f.quick === v, onClick: () => f.setQuick(f.quick === v ? '' : v) });
 
@@ -65,6 +67,8 @@ export default function Campaigns({ campaigns, config, onRefresh, notify, onSync
               <div><Box variant="awsui-key-label">Deadline</Box>{detail.deadline || 'None'}</div>
               <div><Box variant="awsui-key-label">Resources resolved</Box>{detail.totalResources > 0 ? `${detail.resolvedResources}/${detail.totalResources} (${Math.round((detail.resolvedResources / detail.totalResources) * 100)}%)` : '—'}</div>
               <div><Box variant="awsui-key-label">Tickets</Box>{ticketsSummary(detail.ticketsClosed ?? detail.ticketsClosedResources, detail.ticketsCreated ?? detail.ticketedResources)}</div>
+              <div><Box variant="awsui-key-label">Accounts</Box>{accountsSummary(campaignAccounts(selected && selected.campaignId === detail.campaignId ? selected : detail))}</div>
+              <AlertTypeField t={detail} heldBack={detail.heldBack ?? selected?.heldBack} />
             </ColumnLayout>
             {detail.resources && detail.resources.length > 0 && (
               <Table items={detail.resources} columnDefinitions={[
@@ -139,7 +143,7 @@ export default function Campaigns({ campaigns, config, onRefresh, notify, onSync
           selectionType="single" selectedItems={selected ? [selected] : []}
           columnDefinitions={[
             { id: 'title', header: 'Campaign', sortingField: 'title', cell: c => <>
-              <Box><Highlight text={formatTitle(c)} terms={f.codeTerms} /></Box>
+              <Box><Highlight text={formatTitle(c)} terms={f.codeTerms} /> {c.heldBack && <HeldBack t={c} />}</Box>
               {c.eventTypeCode && <Box variant="small" color="text-body-secondary"><Highlight text={c.eventTypeCode} terms={f.codeTerms} /></Box>}
             </> },
             { id: 'service', header: 'Service', sortingField: 'service', cell: c => <Highlight text={c.service} terms={f.serviceTerms} /> },
