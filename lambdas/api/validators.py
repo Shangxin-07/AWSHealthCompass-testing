@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from urllib.parse import urlparse
 
+from resolve_core.accounts import valid_account
+
 # Strict hostname regex — only {subdomain}.atlassian.net
 _ATLASSIAN_HOST_RE = re.compile(
     r"^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.atlassian\.net$"
@@ -128,7 +130,6 @@ def _validate_jira_url(url: str) -> dict | None:
 # Routing validation
 # ===================================================================
 
-_ACCOUNT_ID_RE = re.compile(r"^\d{12}$")
 _JIRA_PROJECT_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,9}$")
 _MAX_PROJECT_KEY_LEN = 10
 _MAX_ACCOUNT_NAME_LEN = 128
@@ -136,7 +137,7 @@ _MAX_ACCOUNT_NAME_LEN = 128
 
 def validate_account_id_format(account_id: str) -> bool:
     """Check if account_id is exactly 12 digits."""
-    return bool(isinstance(account_id, str) and _ACCOUNT_ID_RE.match(account_id))
+    return valid_account(account_id)
 
 
 def validate_jira_project_key_format(key: str) -> bool:

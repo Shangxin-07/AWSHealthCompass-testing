@@ -19,14 +19,14 @@ Dependencies: Python stdlib only (no boto3, no third-party packages).
 from __future__ import annotations
 
 import logging
-import re
 from typing import Any, Optional
+
+from resolve_core.accounts import valid_account
 
 logger = logging.getLogger("resolve_core")
 
 # --- Constants ---
 
-_ACCOUNT_ID_PATTERN = re.compile(r"\d{12}")
 
 _VALID_MODES = frozenset({"account", "tag"})
 _VALID_TAG_SOURCES = frozenset({"resource", "account", "both"})
@@ -281,8 +281,7 @@ _MAX_ACCOUNT_NAME_LEN = 128
 
 def lookup_account_name(affected_account: Optional[str], config_cache: dict) -> str:
     """Display name for an account from its ``ROUTING#`` item, or ``""``."""
-    if not (isinstance(affected_account, str)
-            and _ACCOUNT_ID_PATTERN.fullmatch(affected_account)):
+    if not valid_account(affected_account):
         return ""
     item = config_cache.get(f"ROUTING#{affected_account}")
     if not isinstance(item, dict):
@@ -337,8 +336,7 @@ def _resolve_account_routing_targets(
     """
     # Step 2 — Account lookup
     if (
-        isinstance(affected_account, str)
-        and _ACCOUNT_ID_PATTERN.fullmatch(affected_account)
+        valid_account(affected_account)
     ):
         key = f"ROUTING#{affected_account}"
         item = config_cache.get(key)
@@ -490,8 +488,8 @@ def resolve_routing(
         if mode == "tag":
             tag_attempted = True
             service = detail.get("service", "") if isinstance(detail, dict) else ""
-            account_key = (f"ROUTING#{affected_account}" if isinstance(affected_account, str)
-                           and _ACCOUNT_ID_PATTERN.fullmatch(affected_account) else None)
+            account_key = (f"ROUTING#{affected_account}"
+                           if valid_account(affected_account) else None)
             tag_result = _resolve_tag_routing(
                 strategy, account_tags, entities, config_cache,
                 fallback_keys=([account_key] if account_key else []) + _fallback_keys(service),

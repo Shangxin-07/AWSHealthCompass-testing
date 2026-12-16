@@ -262,9 +262,8 @@ def handle_health_api_set(event, context):
     body = dh._parse_body(event)
     if not isinstance(body, dict) or not isinstance(body.get("enabled"), bool):
         return dh._error(400, "INVALID_PARAM", "enabled (boolean) is required.")
-    auth = (event.get("requestContext") or {}).get("authorizer") or {}
     item = {"pk": HEALTH_API_SETTINGS_PK, "enabled": body["enabled"], "updated_at": dh._now_iso(),
-            "updated_by": str(auth.get("userId") or auth.get("principalId") or "unknown")[:256]}
+            "updated_by": dh._actor(event)}
     try:
         dh._config_table().put_item(Item=item)
     except ClientError:

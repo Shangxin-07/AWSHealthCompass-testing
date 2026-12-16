@@ -30,11 +30,6 @@ _orgs = boto3.client("organizations")
 _MAX_IDS = 1000
 
 
-def _actor(event: dict) -> str:
-    auth = (event.get("requestContext") or {}).get("authorizer") or {}
-    return str(auth.get("userId") or auth.get("principalId") or "unknown")[:256]
-
-
 def _org_or_none():
     try:
         return aa.org_accounts(_orgs), None
@@ -127,7 +122,7 @@ def handle_archive(event, context):
             return dh._error(400, "NOT_DEPARTED",
                              "Only accounts that have left the organization can be archived: "
                              + ", ".join(refused[:10]) + ("…" if len(refused) > 10 else ""))
-    result = aa.archive(dh._config_table(), targets, _actor(event), aa.REASON_LEFT,
+    result = aa.archive(dh._config_table(), targets, dh._actor(event), aa.REASON_LEFT,
                         dh._now_iso(), override_restored=True)
     dh._clear_archive_cache()
     logger.info("Accounts archived from the dashboard — %s", result)
@@ -141,7 +136,7 @@ def handle_restore(event, context):
     ids = _ids(body)
     if ids is None:
         return dh._error(400, "INVALID_PARAM", f"accountIds: 1-{_MAX_IDS} 12-digit account IDs.")
-    result = aa.restore(dh._config_table(), ids, _actor(event), dh._now_iso())
+    result = aa.restore(dh._config_table(), ids, dh._actor(event), dh._now_iso())
     dh._clear_archive_cache()
     logger.info("Accounts restored from the dashboard — %s", result)
     return dh._success(200, result)

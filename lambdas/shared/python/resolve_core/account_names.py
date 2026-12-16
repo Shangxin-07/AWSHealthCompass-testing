@@ -12,26 +12,20 @@ organization are left alone (their mappings may still matter).
 from __future__ import annotations
 
 import logging
-import re
 from typing import Any, Dict
 
 from botocore.exceptions import ClientError
 
+from resolve_core.accounts import list_org_accounts
+
 logger = logging.getLogger(__name__)
 
-_ACCOUNT_RE = re.compile(r"^\d{12}$")
 _MAX_NAME = 128          # resolve_core.routing._MAX_ACCOUNT_NAME_LEN
 _PREFIX = "ROUTING#"
 
 
 def _org_names(orgs_client: Any) -> Dict[str, str]:
-    names: Dict[str, str] = {}
-    for page in orgs_client.get_paginator("list_accounts").paginate():
-        for a in page.get("Accounts", []):
-            acct, name = a.get("Id", ""), (a.get("Name") or "").strip()[:_MAX_NAME]
-            if _ACCOUNT_RE.match(acct) and name:
-                names[acct] = name
-    return names
+    return {a["id"]: a["name"][:_MAX_NAME] for a in list_org_accounts(orgs_client) if a["name"]}
 
 
 def _current_names(config_table: Any) -> Dict[str, str]:

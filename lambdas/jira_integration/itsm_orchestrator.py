@@ -22,7 +22,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 
@@ -30,6 +29,7 @@ import boto3
 from botocore.exceptions import ClientError
 
 from resolve_core.itsm_client import ContentFormatter, ITSMAPIError, ITSMClient
+from resolve_core.accounts import valid_account
 from resolve_core.ticket_builder import (
     build_burndown_comment,
     build_template_a,
@@ -44,7 +44,6 @@ logger = logging.getLogger("compass")
 
 _SUCCESS = {"batchItemFailures": []}
 _MAX_LOG_LEN = 512
-_ACCOUNT_ID_RE = re.compile(r"^\d{12}$")
 _COMMENT_COOLDOWN_HOURS = 23
 
 
@@ -665,7 +664,7 @@ def create_template_b_ticket(
     affected_account = event.get("affectedAccount", "")
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    if not isinstance(affected_account, str) or not _ACCOUNT_ID_RE.match(affected_account):
+    if not valid_account(affected_account):
         _log_error(
             operation="create_ticket_template_b",
             error_code="PROC_TICKET_CREATE_FAILED",

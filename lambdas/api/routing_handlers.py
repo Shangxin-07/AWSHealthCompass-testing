@@ -36,6 +36,10 @@ from botocore.exceptions import ClientError
 # also imports PK_SNOW_CONNECTION for SNOW target
 # existence validation at save time (reuses the SNOW_CONNECTION config item).
 try:
+    from resolve_core.accounts import list_org_accounts
+except ImportError:  # pragma: no cover — test/runtime path fallback
+    from lambdas.shared.python.resolve_core.accounts import list_org_accounts
+try:
     from resolve_core.config_schema import (
         PK_SNOW_CONNECTION,
         operative_platform,
@@ -873,16 +877,9 @@ def handle_routing_discover(event, context):
     Security: M-4 — strip email from response.
     """
     try:
-        accounts = []
-        paginator = _orgs.get_paginator("list_accounts")
-        for page in paginator.paginate():
-            for acct in page.get("Accounts", []):
-                # M-4: Exclude email from response
-                accounts.append({
-                    "accountId": acct.get("Id", ""),
-                    "accountName": acct.get("Name", ""),
-                    "status": acct.get("Status", ""),
-                })
+        # M-4: list_org_accounts never returns email.
+        accounts = [{"accountId": a["id"], "accountName": a["name"], "status": a["status"]}
+                    for a in list_org_accounts(_orgs)]
     except ClientError as e:
         error_code = e.response["Error"]["Code"]
         if error_code == "AccessDeniedException":

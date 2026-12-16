@@ -23,11 +23,11 @@ from resolve_core.routing import lookup_account_name
 from resolve_core import campaign_stats
 from resolve_core.jira_client import JiraClient as JiraClient  # noqa: keep as module-level for patching
 from resolve_core.ticket_builder import build_template_a, build_template_b
+from resolve_core.accounts import valid_account
 
 from itsm_orchestrator import (
     _SUCCESS,
     _MAX_LOG_LEN,
-    _ACCOUNT_ID_RE,
     _log_error,
     _check_idempotency,
     _filter_already_ticketed,
@@ -380,7 +380,7 @@ def _load_routing_cache(resources: list) -> dict:
 
     account_ids = {r.get("accountId", "") for r in resources if r.get("accountId")}
     for acct in account_ids:
-        if not _ACCOUNT_ID_RE.match(acct):
+        if not valid_account(acct):
             continue
         try:
             resp = _config_table.get_item(Key={"pk": f"ROUTING#{acct}"})

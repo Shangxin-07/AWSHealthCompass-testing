@@ -69,9 +69,8 @@ _MAX_SNS_BYTES = 200 * 1024  # 200 KB soft threshold for S3 offload
 _HARD_SNS_LIMIT = 256 * 1024  # 256 KB SNS hard limit
 _MAX_SNS_ATTR_BYTES = 256
 _CAMPAIGN_ID_SAFE = re.compile(r"[^a-zA-Z0-9:_\-.]")
-# FINDING-IMPL-018-04: canonical _ACCOUNT_ID_PATTERN is in resolve_core.routing.
-# Import it from there instead of duplicating.
-from resolve_core.routing import _ACCOUNT_ID_PATTERN
+# FINDING-IMPL-018-04: one account-ID check, in resolve_core.accounts.
+from resolve_core.accounts import valid_account
 
 # Config cache keys we explicitly load — credential-adjacent keys excluded
 # per SEC-S011-14 / FINDING-IMPL-02.
@@ -242,9 +241,7 @@ def _get_account_routing(account_id: str) -> Optional[dict]:
     FINDING-IMPL-017-01: validates account_id format internally.
     Private function — callers within this module only.
     """
-    if not isinstance(account_id, str) or not _ACCOUNT_ID_PATTERN.fullmatch(
-        account_id
-    ):
+    if not valid_account(account_id):
         return None
     try:
         resp = _config_table.get_item(

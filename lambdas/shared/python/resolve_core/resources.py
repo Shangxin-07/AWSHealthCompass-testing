@@ -22,6 +22,7 @@ from typing import Any, List, NamedTuple, Optional
 from botocore.exceptions import ClientError
 
 from resolve_core import campaign_stats
+from resolve_core.accounts import valid_account
 
 from resolve_core.event_parser import extract_resource_tags, parse_health_date
 from resolve_core.tags import normalize_tags
@@ -42,7 +43,6 @@ _MAX_TRACKING_KEY_BYTES = 1024
 _MAX_LOG_VALUE_LEN = 256
 _MAX_TAG_PAYLOAD_BYTES = 10240  # 10 KB
 
-_ACCOUNT_ID_PATTERN = re.compile(r"\d{12}")
 
 _VALID_HEALTH_STATUSES = frozenset({"PENDING", "RESOLVED", "IMPAIRED", "UNKNOWN"})
 
@@ -313,8 +313,8 @@ def update_routed_via(
         "ProjectionExpression": "campaignId, trackingKey",
     }
     if account_id is not None:
-        valid_account = _validate_account_id(account_id)
-        if valid_account is None:
+        checked_account = _validate_account_id(account_id)
+        if checked_account is None:
             logger.warning(
                 "routedVia scope fallback to whole campaign — invalid accountId "
                 "campaign_id=%s containsPII=false",
@@ -322,7 +322,7 @@ def update_routed_via(
             )
         else:
             query_kwargs["FilterExpression"] = "accountId = :acct"
-            query_kwargs["ExpressionAttributeValues"][":acct"] = valid_account
+            query_kwargs["ExpressionAttributeValues"][":acct"] = checked_account
 
     try:
         while True:
@@ -409,7 +409,7 @@ def _validate_account_id(account_id: Any) -> Optional[str]:
     """Validate 12-digit numeric account ID (IMPL-014-04)."""
     if not isinstance(account_id, str):
         return None
-    if _ACCOUNT_ID_PATTERN.fullmatch(account_id):
+    if valid_account(account_id):
         return account_id
     return None
 

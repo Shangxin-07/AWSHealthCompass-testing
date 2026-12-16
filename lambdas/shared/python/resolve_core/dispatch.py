@@ -18,6 +18,8 @@ import logging
 import time
 from typing import Any, Optional
 
+from resolve_core.constants import CAMPAIGN_STATE_FIELD
+
 logger = logging.getLogger("resolve_core")
 
 # --- Constants ---
@@ -28,10 +30,20 @@ _MAX_DISPATCH_RULES = 100  # / FINDING-IMPL-04
 
 __all__ = [
     "evaluate_dispatch",
+    "is_held_back",
     "load_dispatch_config",
     "validate_dispatch_pattern",
     "validate_event_categories",
 ]
+
+def is_held_back(campaign: dict) -> bool:
+    """Held back: dispatch rules (e.g. the Alert Approvals whitelist) kept it from the ITSM.
+
+    The Processor writes dispatched=false; FILTERED is the campaign state
+    (CAMPAIGN_STATE_FIELD) for the same outcome.
+    """
+    return campaign.get("dispatched") is False or campaign.get(CAMPAIGN_STATE_FIELD) == "FILTERED"
+
 
 # --- Validation ---
 
