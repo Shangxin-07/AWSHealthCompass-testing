@@ -998,6 +998,21 @@ _ROUTES[("GET", "/api/accounts/departed")] = handle_departed_get
 _ROUTES[("POST", "/api/accounts/archive")] = handle_archive
 _ROUTES[("POST", "/api/accounts/restore")] = handle_restore
 
+try:
+    from notification_handlers import (  # noqa: E402
+        handle_notifications_get, handle_notifications_preview, handle_notifications_save,
+        handle_notifications_send, handle_recipient_add, handle_recipient_remove)
+except ImportError:
+    from lambdas.api.notification_handlers import (  # noqa: E402
+        handle_notifications_get, handle_notifications_preview, handle_notifications_save,
+        handle_notifications_send, handle_recipient_add, handle_recipient_remove)
+_ROUTES[("GET", "/api/notifications")] = handle_notifications_get
+_ROUTES[("POST", "/api/notifications")] = handle_notifications_save
+_ROUTES[("POST", "/api/notifications/preview")] = handle_notifications_preview
+_ROUTES[("POST", "/api/notifications/send")] = handle_notifications_send
+_ROUTES[("POST", "/api/notifications/recipients")] = handle_recipient_add
+_ROUTES[("POST", "/api/notifications/recipients/remove")] = handle_recipient_remove
+
 # ===================================================================
 # Setup timer endpoints
 # ===================================================================
