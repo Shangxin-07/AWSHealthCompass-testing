@@ -13,6 +13,7 @@ import type { Campaign } from './types';
 import { formatTitle } from './types';
 import { apiFetch } from './api';
 import { usePlatformLabels } from './PlatformContext';
+import { DeadlineText } from './deadline';
 
 interface Props { campaign: Campaign; onDismiss: () => void; onCreated: () => void; notify: (t: string, m: string) => void; }
 
@@ -97,7 +98,7 @@ export default function CreateTicketsModal({ campaign, onDismiss, onCreated, not
           <div><Box variant="awsui-key-label">Type</Box>{campaign.hasResources ? 'Resource-level' : 'Account-level'}</div>
           <div><Box variant="awsui-key-label">Tickets to create</Box>~{accounts} (one per account)</div>
           <div><Box variant="awsui-key-label">Resources to ticket</Box>{campaign.hasResources ? unticketed : '—'}</div>
-          <div><Box variant="awsui-key-label">Deadline</Box>{campaign.deadline || 'None'}</div>
+          <div><Box variant="awsui-key-label">Deadline</Box><DeadlineText deadline={campaign.deadline} withDate /></div>
         </ColumnLayout>
 
         {/* Grouping Strategy */}

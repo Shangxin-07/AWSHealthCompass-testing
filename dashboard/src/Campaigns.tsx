@@ -11,7 +11,9 @@ import StatusIndicator from '@cloudscape-design/components/status-indicator';
 import SegmentedControl from '@cloudscape-design/components/segmented-control';
 import Button from '@cloudscape-design/components/button';
 import type { Campaign, OnboardingConfig } from './types';
-import { formatTitle, formatDays, daysLeft, campaignAccounts } from './types';
+import { formatTitle, daysLeft, campaignAccounts } from './types';
+import { DeadlineText, campaignDone } from './deadline';
+import { ACCOUNT_CSV, CAMPAIGN_CSV, downloadCsv } from './csv';
 import { apiFetch } from './api';
 import { usePlatformLabels } from './PlatformContext';
 import { accountLabel, TicketLink, ticketsSummary } from './uiHelpers';
@@ -67,7 +69,7 @@ export default function Campaigns({ campaigns, config, onRefresh, notify, onSync
           <SpaceBetween size="m">
             <ColumnLayout columns={4}>
               <div><Box variant="awsui-key-label">Service</Box>{detail.service}</div>
-              <div><Box variant="awsui-key-label">Deadline</Box>{detail.deadline || 'None'}</div>
+              <div><Box variant="awsui-key-label">Deadline</Box><DeadlineText deadline={detail.deadline} done={campaignDone(detail)} withDate /></div>
               <div><Box variant="awsui-key-label">Resources resolved</Box>{detail.totalResources > 0 ? `${detail.resolvedResources}/${detail.totalResources} (${Math.round((detail.resolvedResources / detail.totalResources) * 100)}%)` : '—'}</div>
               <div><Box variant="awsui-key-label">Tickets</Box>{ticketsSummary(detail.ticketsClosed ?? detail.ticketsClosedResources, detail.ticketsCreated ?? detail.ticketedResources)}</div>
               <AccountsField accounts={campaignAccounts(selected && selected.campaignId === detail.campaignId ? selected : detail)}
@@ -143,7 +145,9 @@ export default function Campaigns({ campaigns, config, onRefresh, notify, onSync
         <Table
           items={sort.sorted}
           {...sort.tableProps}
-          header={<Header variant="h2" counter={f.counter}>Campaigns</Header>}
+          header={<Header variant="h2" counter={f.counter} actions={
+            <Button iconName="download" disabled={!sort.sorted.length} onClick={() => downloadCsv('campaigns', sort.sorted, CAMPAIGN_CSV)}>
+              Download CSV</Button>}>Campaigns</Header>}
           filter={<TypeFilterBar f={f} noun="campaign" placeholder="Filter by campaign, service or event type" />}
           onSelectionChange={({ detail: d }) => d.selectedItems[0] && loadDetail(d.selectedItems[0])}
           selectionType="single" selectedItems={selected ? [selected] : []}
@@ -159,7 +163,7 @@ export default function Campaigns({ campaigns, config, onRefresh, notify, onSync
               : <StatusIndicator type={c.ticketedResources > 0 ? 'success' : 'pending'}>{c.ticketedResources > 0 ? 'Ticketed' : 'Pending'}</StatusIndicator>
             },
             { id: 'tickets', header: 'Tickets', cell: c => ticketsSummary(c.ticketsClosed ?? c.ticketsClosedResources, c.ticketsCreated ?? c.ticketedResources) },
-            { id: 'deadline', header: 'Deadline', cell: c => formatDays(c.deadline), sortingField: 'deadline' },
+            { id: 'deadline', header: 'Deadline', cell: c => <DeadlineText deadline={c.deadline} done={campaignDone(c)} />, sortingField: 'deadline' },
           ]}
           empty={f.active
             ? <Box textAlign="center"><b>No campaigns match these filters</b></Box>
@@ -172,7 +176,10 @@ export default function Campaigns({ campaigns, config, onRefresh, notify, onSync
           loading={accounts === null && !accountsError}
           loadingText="Loading accounts"
           items={accounts || []}
-          header={accountsError ? <StatusIndicator type="error">{accountsError}</StatusIndicator> : undefined}
+          header={<Header variant="h2" counter={accounts ? `(${accounts.length})` : undefined} actions={
+            <Button iconName="download" disabled={!accounts?.length} onClick={() => downloadCsv('accounts', accounts || [], ACCOUNT_CSV)}>
+              Download CSV</Button>}>
+            {accountsError ? <StatusIndicator type="error">{accountsError}</StatusIndicator> : 'By Account'}</Header>}
           columnDefinitions={[
             { id: 'acct', header: 'Account', cell: (r: any) => r.name ? `${r.name} (${r.accountId})` : r.accountId },
             { id: 'pending', header: 'Pending', cell: (r: any) => r.pending },
@@ -180,7 +187,7 @@ export default function Campaigns({ campaigns, config, onRefresh, notify, onSync
               <ProgressBar value={r.total > 0 ? (r.resolved / r.total) * 100 : 0} additionalInfo={`${r.resolved}/${r.total}`} /> },
             { id: 'campaigns', header: 'Campaigns', cell: (r: any) => r.campaignsWithPending === r.campaigns
               ? r.campaigns : `${r.campaignsWithPending} of ${r.campaigns} with pending` },
-            { id: 'deadline', header: 'Nearest Deadline', cell: (r: any) => r.nearestDeadline ? formatDays(r.nearestDeadline) : '—' },
+            { id: 'deadline', header: 'Nearest Deadline', cell: (r: any) => r.nearestDeadline ? <DeadlineText deadline={r.nearestDeadline} done={!r.pending} /> : '—' },
           ]}
           empty={<Box textAlign="center"><b>No account data</b></Box>}
         />

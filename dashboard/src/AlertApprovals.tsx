@@ -8,12 +8,14 @@ import Box from '@cloudscape-design/components/box';
 import Alert from '@cloudscape-design/components/alert';
 import Toggle from '@cloudscape-design/components/toggle';
 import Modal from '@cloudscape-design/components/modal';
+import Checkbox from '@cloudscape-design/components/checkbox';
 import { Highlight, TypeFilterBar, typeHref, useTypeFilters, type QuickFilter } from './typeFilters';
 import Link from '@cloudscape-design/components/link';
 import StatusIndicator from '@cloudscape-design/components/status-indicator';
 import { apiFetch } from './api';
 import { serverErrorMessage } from './errors';
 import { formatAge } from './SystemStatus';
+import { downloadCsv, type CsvColumn } from './csv';
 
 export interface AlertType {
   eventTypeCode: string; eventTypeCategory: string; service: string;
@@ -59,6 +61,30 @@ export function statusFilter(whitelist: boolean): QuickFilter<AlertType> {
   };
 }
 
+const typeKey = (t: AlertType) => `${t.eventTypeCode}|${t.eventTypeCategory}`;
+
+/** Alert types that can be approved: whitelist on, not approved yet. */
+export const approvable = (t: AlertType, whitelist: boolean) => whitelist && !t.approved;
+
+export function alertCsv(whitelist: boolean): CsvColumn<AlertType>[] {
+  return [
+    { header: 'Alert type', value: t => t.eventTypeCode },
+    { header: 'Service', value: t => t.service },
+    { header: 'Category', value: t => CATEGORY[t.eventTypeCategory] || t.eventTypeCategory },
+    { header: 'Status', value: t => approvalLabel(t, whitelist).text },
+    { header: 'Approved by', value: t => t.approval?.approvedBy },
+    { header: 'Approved at', value: t => t.approval?.approvedAt },
+    { header: 'Campaigns', value: t => t.campaigns },
+    { header: 'Held back', value: t => t.heldBack },
+    { header: 'Accounts', value: t => t.accounts },
+    { header: 'Resources', value: t => t.resources },
+    { header: 'Accounts without ticket', value: t => t.ticketableAccounts },
+    { header: 'Last seen', value: t => t.lastSeen },
+  ];
+}
+
+interface BulkResult { approved: number; approveFailed: string[]; sent: number; sendFailed: string[] }
+
 // Cloudscape has no "danger" button variant, so colour Revoke red by hand
 // to set it apart from Approve and Send now.
 const REVOKE_STYLE: ButtonProps.Style = {
@@ -76,11 +102,15 @@ export default function AlertApprovals({ isAdmin, notify }: Props) {
   const [busy, setBusy] = useState<string | null>(null);
   const [confirmWhitelist, setConfirmWhitelist] = useState<boolean | null>(null);
   const [sendPreview, setSendPreview] = useState<{ type: AlertType; campaigns: number; tickets: number } | null>(null);
+  const [selected, setSelected] = useState<AlertType[]>([]);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkSend, setBulkSend] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState<string | null>(null);
 
   const f = useTypeFilters<AlertType>(data?.types || [], () => [], statusFilter(data ? !!data.whitelistEnabled : true));
 
   const load = useCallback(async () => {
-    try { setData(await apiFetch('/alerts')); setError(null); }
+    try { setData(await apiFetch('/alerts')); setError(null); setSelected([]); }
     catch (e: any) { setError(serverErrorMessage(e)); }
   }, []);
   useEffect(() => { load(); }, [load]);
@@ -130,12 +160,46 @@ export default function AlertApprovals({ isAdmin, notify }: Props) {
     }
   };
 
+  /** Approve every chosen type, then (optionally) send each one's recorded campaigns. */
+  const bulkApprove = async (types: AlertType[], sendToo: boolean) => {
+    const r: BulkResult = { approved: 0, approveFailed: [], sent: 0, sendFailed: [] };
+    const ok: AlertType[] = [];
+    for (const [i, t] of types.entries()) {
+      setBulkProgress(`Approving ${i + 1} of ${types.length}: ${t.eventTypeCode}`);
+      try { await apiFetch('/alerts/approve', { method: 'POST', body: JSON.stringify(typeBody(t)) }); r.approved++; ok.push(t); }
+      catch (e: any) { r.approveFailed.push(`${t.eventTypeCode}: ${serverErrorMessage(e)}`); }
+    }
+    // Send only after every approval is saved.
+    const toSend = sendToo ? ok.filter(t => t.ticketableAccounts > 0) : [];
+    for (const [i, t] of toSend.entries()) {
+      setBulkProgress(`Sending ${i + 1} of ${toSend.length}: ${t.eventTypeCode}`);
+      try {
+        const s = await apiFetch('/alerts/send', { method: 'POST', body: JSON.stringify({ ...typeBody(t), dryRun: false }) });
+        r.sent += s.sent || 0;
+        for (const f of s.failed || []) r.sendFailed.push(`${t.eventTypeCode}: ${f.error}`);
+      } catch (e: any) { r.sendFailed.push(`${t.eventTypeCode}: ${serverErrorMessage(e)}`); }
+    }
+    setBulkProgress(null); setBulkOpen(false); setBulkSend(false);
+    const failed = [...r.approveFailed, ...r.sendFailed];
+    notify(failed.length ? 'warning' : 'success',
+      `Approved ${r.approved} alert type${r.approved === 1 ? '' : 's'}`
+      + (sendToo ? `, sent ${r.sent} campaign${r.sent === 1 ? '' : 's'}` : '')
+      + (failed.length ? `. ${failed.length} failed: ${failed[0]}${failed.length > 1 ? ' …' : ''}` : '.'));
+    load();
+  };
+
   if (error) return <Alert type="error" header="Couldn't load alert types">{error}</Alert>;
   if (!data) return <StatusIndicator type="loading">Loading alert types…</StatusIndicator>;
 
   const whitelist: boolean = data.whitelistEnabled;
   const items = f.items;
   const pending = (data.types || []).filter((t: AlertType) => whitelist && !t.approved).length;
+  // Only what's selected and still shown (filters can hide a selected row).
+  const shown = new Set(items.map(typeKey));
+  const chosen = selected.filter(t => shown.has(typeKey(t)) && approvable(t, whitelist));
+  const rulesLeft = Math.max(0, (data.ruleLimit ?? 100) - (data.rulesUsed ?? 0));
+  const chosenTickets = chosen.reduce((n, t) => n + (t.ticketableAccounts || 0), 0);
+  const canBulk = isAdmin && whitelist;
 
   return (
     <SpaceBetween size="l">
@@ -160,12 +224,30 @@ export default function AlertApprovals({ isAdmin, notify }: Props) {
 
       <Table
         header={<Header variant="h2" counter={f.counter}
-          actions={<Button iconName="refresh" onClick={load}>Refresh</Button>}
+          actions={<SpaceBetween direction="horizontal" size="xs">
+            {canBulk && (
+              <Button variant="primary" disabled={!chosen.length} onClick={() => setBulkOpen(true)}>
+                Approve selected ({chosen.length})</Button>)}
+            <Button iconName="download" disabled={!items.length}
+              onClick={() => downloadCsv('alert-types', items, alertCsv(whitelist))}>Download CSV</Button>
+            <Button iconName="refresh" onClick={load}>Refresh</Button>
+          </SpaceBetween>}
           description="Alert types seen so far. Approving affects new events; use Send now for campaigns already recorded.">
           Alert types</Header>}
         filter={<TypeFilterBar f={f} noun="alert type" placeholder="Filter by service or event type" />}
         items={items}
-        trackBy={t => `${t.eventTypeCode}|${t.eventTypeCategory}`}
+        trackBy={typeKey}
+        {...(canBulk ? {
+          selectionType: 'multi' as const,
+          selectedItems: chosen,
+          onSelectionChange: ({ detail: d }: any) => setSelected(d.selectedItems),
+          isItemDisabled: (t: AlertType) => !approvable(t, whitelist),
+          ariaLabels: {
+            selectionGroupLabel: 'Alert types to approve',
+            allItemsSelectionLabel: () => 'Select all pending alert types shown',
+            itemSelectionLabel: (_: any, t: AlertType) => `Select ${t.eventTypeCode}`,
+          },
+        } : {})}
         columnDefinitions={[
           { id: 'type', header: 'Alert type', cell: t => <>
             <Box fontWeight="bold"><Highlight text={t.eventTypeCode} terms={f.codeTerms} /></Box>
@@ -206,6 +288,34 @@ export default function AlertApprovals({ isAdmin, notify }: Props) {
           ? 'Only approved alert types will be sent to the ITSM. Everything else is recorded and held back until approved.'
           : 'Every actionable alert type will be sent to the ITSM as it arrives, including types nobody has approved.'}
       </Modal>
+
+      {canBulk && bulkOpen && (
+      <Modal visible onDismiss={() => { if (!bulkProgress) setBulkOpen(false); }}
+        header={`Approve ${chosen.length} alert type${chosen.length === 1 ? '' : 's'}?`}
+        footer={<Box float="right"><SpaceBetween direction="horizontal" size="xs">
+          <Button disabled={!!bulkProgress} onClick={() => setBulkOpen(false)}>Cancel</Button>
+          <Button variant="primary" loading={!!bulkProgress} disabled={!chosen.length || chosen.length > rulesLeft}
+            onClick={() => bulkApprove(chosen, bulkSend)}>
+            {bulkSend ? 'Approve and send' : 'Approve'}</Button>
+        </SpaceBetween></Box>}>
+        <SpaceBetween size="s">
+          <Box>New events of these types will be sent to the ITSM:</Box>
+          <ul style={{ margin: 0 }}>
+            {chosen.slice(0, 10).map(t => <li key={typeKey(t)}><Box variant="code">{t.eventTypeCode}</Box></li>)}
+            {chosen.length > 10 && <li>and {chosen.length - 10} more</li>}
+          </ul>
+          {chosen.length > rulesLeft && (
+            <Alert type="error">Only {rulesLeft} approval rule{rulesLeft === 1 ? '' : 's'} left
+              (limit {data.ruleLimit}). Select fewer alert types.</Alert>)}
+          <Checkbox checked={bulkSend} disabled={!chosenTickets || !!bulkProgress}
+            onChange={({ detail: d }) => setBulkSend(d.checked)}>
+            Also send their already-recorded campaigns now
+            {chosenTickets ? ` (about ${chosenTickets} ticket${chosenTickets === 1 ? '' : 's'}, one per account without a ticket)` : ' (none waiting)'}
+          </Checkbox>
+          {bulkProgress && <StatusIndicator type="loading">{bulkProgress}</StatusIndicator>}
+        </SpaceBetween>
+      </Modal>
+      )}
 
       <Modal visible={sendPreview !== null} onDismiss={() => setSendPreview(null)}
         header="Send held-back campaigns?"
