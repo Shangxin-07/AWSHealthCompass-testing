@@ -51,6 +51,7 @@ from resolve_core.campaign import (
     derive_campaign_id,
     determine_campaign_type,
 )
+from resolve_core.accounts import valid_account
 from resolve_core.dispatch import evaluate_dispatch, load_dispatch_config
 from resolve_core.event_parser import (
     extract_description,
@@ -66,7 +67,6 @@ from resolve_core.routing import (
 )
 from resolve_core.tags import normalize_tags
 from resolve_core.account_names import sync_account_names
-from resolve_core.accounts import valid_account
 from resolve_core.account_archive import auto_archive
 
 logger = logging.getLogger("compass")
