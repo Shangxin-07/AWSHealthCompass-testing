@@ -132,6 +132,22 @@ class ApiStack(cdk.Stack):
         )
 
         # ---------------------------------------------------------------
+        # Audit trail (resolve_core.audit): who changed what, and when.
+        # Kept on `cdk destroy` unless -c ephemeral=true, like the data tables.
+        # ---------------------------------------------------------------
+        self.audit_table = dynamodb.Table(
+            self, "AuditTable",
+            table_name="compass-audit",
+            partition_key=dynamodb.Attribute(name="pk", type=dynamodb.AttributeType.STRING),
+            sort_key=dynamodb.Attribute(name="sk", type=dynamodb.AttributeType.STRING),
+            billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
+            point_in_time_recovery=True,
+            encryption=dynamodb.TableEncryption.AWS_MANAGED,
+            removal_policy=(RemovalPolicy.DESTROY if self.node.try_get_context("ephemeral") == "true"
+                            else RemovalPolicy.RETAIN),
+        )
+
+        # ---------------------------------------------------------------
         # Reconciliation Lambda
         # ---------------------------------------------------------------
         reconciliation_log_group = logs.LogGroup(
@@ -158,9 +174,12 @@ class ApiStack(cdk.Stack):
                 "CONFIG_TABLE": config_table.table_name,
                 "INTEGRATION_TOPIC_ARN": integration_topic.topic_arn,
                 "PAYLOAD_BUCKET": payload_bucket.bucket_name,
+                "AUDIT_TABLE": self.audit_table.table_name,
                 "LOG_LEVEL": log_level,
             },
         )
+        # Records what the daily job archives.
+        self.audit_table.grant(self.reconciliation_fn, "dynamodb:PutItem")
 
         # IAM — DynamoDB: full CRUD on campaigns/resources, restricted on config
         campaigns_table.grant_read_write_data(self.reconciliation_fn)
@@ -222,6 +241,13 @@ class ApiStack(cdk.Stack):
         # NOTE: no aws:RequestedRegion condition — Organizations is a global service.
         self.reconciliation_fn.add_to_role_policy(iam.PolicyStatement(
             actions=["organizations:ListAccounts"],
+            resources=["*"],
+        ))
+        # Account owner / description tags for Campaigns > By Account
+        # (resolve_core.account_names.sync_account_owners). Account ARNs
+        # include the org ID, which isn't known here.
+        self.reconciliation_fn.add_to_role_policy(iam.PolicyStatement(
+            actions=["organizations:ListTagsForResource"],
             resources=["*"],
         ))
 
@@ -394,6 +420,10 @@ class ApiStack(cdk.Stack):
         self.api_lambda.add_environment("NOTIFICATIONS_TOPIC_ARN", self.notifications_topic.topic_arn)
         self.api_lambda.add_environment("DASHBOARD_URL", dashboard_link)
         self.notifications_topic.grant_publish(self.api_lambda)
+        # Audit trail: the router records writes; GET /api/audit reads them.
+        self.api_lambda.add_environment("AUDIT_TABLE", self.audit_table.table_name)
+        self.audit_table.grant(self.api_lambda, "dynamodb:PutItem", "dynamodb:Query")
+
         # Recipients are managed from the card too (any address, e.g. a group
         # mailbox); the deploy's ops address is shown as set by the deployment.
         self.api_lambda.add_environment("OPS_ALERT_EMAIL", ops_email or "")
@@ -978,6 +1008,8 @@ class ApiStack(cdk.Stack):
         notifications_api.add_method("POST", integration, **auth_opts)
         notifications_api.add_resource("preview").add_method("POST", integration, **auth_opts)
         notifications_api.add_resource("send").add_method("POST", integration, **auth_opts)
+        # /api/audit (Audit page)
+        api_root.add_resource("audit").add_method("GET", integration, **auth_opts)
         recipients_api = notifications_api.add_resource("recipients")
         recipients_api.add_method("POST", integration, **auth_opts)
         recipients_api.add_resource("remove").add_method("POST", integration, **auth_opts)

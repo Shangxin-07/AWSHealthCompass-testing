@@ -71,6 +71,7 @@ export const CAMPAIGN_CSV: CsvColumn<Campaign>[] = [
 export interface AccountSummaryRow {
   accountId: string; name?: string; total: number; pending: number; resolved: number;
   campaigns: number; campaignsWithPending: number; nearestDeadline?: string | null;
+  owner?: string; description?: string; route?: string; routeSource?: 'account' | 'default' | 'none';
 }
 
 /** Campaigns → By Account. */
@@ -84,4 +85,8 @@ export const ACCOUNT_CSV: CsvColumn<AccountSummaryRow>[] = [
   { header: 'Campaigns with pending', value: r => r.campaignsWithPending },
   { header: 'Nearest deadline', value: r => r.nearestDeadline },
   { header: 'Days left', value: r => daysValue(r.nearestDeadline) },
+  { header: 'Owner', value: r => r.owner },
+  { header: 'Description', value: r => r.description },
+  { header: 'Routes to', value: r => r.route },
+  { header: 'Route from', value: r => r.routeSource === 'account' ? 'account mapping' : r.routeSource === 'default' ? 'default route' : '' },
 ];

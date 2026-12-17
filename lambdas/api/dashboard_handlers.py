@@ -1466,6 +1466,47 @@ def _get_account_names(account_ids: list) -> dict:
     return names
 
 
+def _get_account_items(account_ids: list, attrs: tuple) -> dict:
+    """ROUTING# items for these accounts, {accountId: item} (plain dicts). Retries unprocessed keys."""
+    from boto3.dynamodb.types import TypeDeserializer
+    des, out = TypeDeserializer(), {}
+    names = {f"#a{i}": a for i, a in enumerate(("pk",) + tuple(attrs))}
+    projection = ", ".join(names)
+    client = boto3.client("dynamodb")
+    for i in range(0, len(account_ids), 100):
+        request = {CONFIG_TABLE: {"Keys": [{"pk": {"S": f"ROUTING#{a}"}} for a in account_ids[i:i + 100]],
+                                  "ProjectionExpression": projection, "ExpressionAttributeNames": names}}
+        for _attempt in range(5):
+            try:
+                resp = client.batch_get_item(RequestItems=request)
+            except ClientError:
+                logger.exception("BatchGetItem failed for account details")
+                break
+            for raw in resp.get("Responses", {}).get(CONFIG_TABLE, []):
+                item = {k: des.deserialize(v) for k, v in raw.items()}
+                out[item["pk"][len("ROUTING#"):]] = item
+            request = resp.get("UnprocessedKeys") or {}
+            if not request:
+                break
+    return out
+
+
+def account_route(item: dict, default: dict) -> dict:
+    """Where an account's tickets go by default: its own mapping, else the default route."""
+    def describe(it):
+        parts = []
+        if it.get("snow_assignment_group_id"):
+            parts.append(f"ServiceNow: {it.get('snow_assignment_group_name') or it['snow_assignment_group_id']}")
+        if it.get("jira_project"):
+            parts.append(f"Jira: {it['jira_project']}")
+        return "; ".join(parts)
+    own = describe(item or {})
+    if own:
+        return {"route": own, "routeSource": "account"}
+    fallback = describe(default or {})
+    return {"route": fallback, "routeSource": "default" if fallback else "none"}
+
+
 def handle_generate_events(event, context):
     """POST /api/generate-events — trigger event generator Lambda async."""
     body = _parse_body(event)

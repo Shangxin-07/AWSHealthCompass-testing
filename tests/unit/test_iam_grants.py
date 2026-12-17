@@ -90,3 +90,19 @@ def test_reconciliation_can_list_affected_accounts(api_template):
     actions = _actions_for_role(api_template, "ReconciliationLambdaServiceRole")
     assert {"health:DescribeAffectedAccountsForOrganization",
             "health:DescribeAffectedEntitiesForOrganization"} <= actions, sorted(actions)
+
+
+def test_notifications_owners_and_audit_grants(api_template):
+    api = _actions_for_role(api_template, "ApiLambdaServiceRole")
+    assert {"sns:Subscribe", "sns:Unsubscribe", "sns:ListSubscriptionsByTopic", "cognito-idp:ListUsers",
+            "dynamodb:Query", "dynamodb:PutItem"} <= api, sorted(api)
+    recon = _actions_for_role(api_template, "ReconciliationLambdaServiceRole")
+    assert {"organizations:ListTagsForResource", "organizations:ListAccounts"} <= recon, sorted(recon)
+    notif = _actions_for_role(api_template, "NotificationsLambdaServiceRole")
+    assert "sns:Publish" in notif, sorted(notif)
+    tables = [r for r in api_template["Resources"].values() if r["Type"] == "AWS::DynamoDB::Table"
+              and r["Properties"].get("TableName") == "compass-audit"]
+    assert tables and tables[0]["DeletionPolicy"] == "Retain"
+    envs = {r["Properties"].get("FunctionName"): r["Properties"].get("Environment", {}).get("Variables", {})
+            for r in api_template["Resources"].values() if r["Type"] == "AWS::Lambda::Function"}
+    assert "AUDIT_TABLE" in envs["compass-api"] and "AUDIT_TABLE" in envs["compass-reconciliation"]

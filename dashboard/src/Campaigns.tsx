@@ -3,6 +3,7 @@ import Table from '@cloudscape-design/components/table';
 import Header from '@cloudscape-design/components/header';
 import SpaceBetween from '@cloudscape-design/components/space-between';
 import Box from '@cloudscape-design/components/box';
+import Link from '@cloudscape-design/components/link';
 import Container from '@cloudscape-design/components/container';
 import ColumnLayout from '@cloudscape-design/components/column-layout';
 import ProgressBar from '@cloudscape-design/components/progress-bar';
@@ -182,7 +183,17 @@ export default function Campaigns({ campaigns, config, onRefresh, notify, onSync
               Download CSV</Button>}>
             {accountsError ? <StatusIndicator type="error">{accountsError}</StatusIndicator> : 'By Account'}</Header>}
           columnDefinitions={[
-            { id: 'acct', header: 'Account', cell: (r: any) => r.name ? `${r.name} (${r.accountId})` : r.accountId },
+            { id: 'acct', header: 'Account', minWidth: 220, cell: (r: any) => (
+              <div style={LONG_TEXT}>
+                {r.name ? `${r.name} (${r.accountId})` : r.accountId}
+                {r.description && <Box variant="small" color="text-body-secondary">{r.description}</Box>}
+              </div>) },
+            { id: 'owner', header: 'Owner', cell: (r: any) => r.owner
+              ? <div style={LONG_TEXT}>{/^[^\s@]+@[^\s@]+$/.test(r.owner) ? <Link href={`mailto:${r.owner}`}>{r.owner}</Link> : r.owner}</div>
+              : '—' },
+            { id: 'route', header: 'Routes to', cell: (r: any) => r.route
+              ? <div style={LONG_TEXT}>{r.route}{r.routeSource === 'default' && <Box variant="small" color="text-body-secondary">default route</Box>}</div>
+              : <StatusIndicator type="warning">No account or default route</StatusIndicator> },
             { id: 'pending', header: 'Pending', cell: (r: any) => r.pending },
             { id: 'progress', header: 'Resolved', cell: (r: any) =>
               <ProgressBar value={r.total > 0 ? (r.resolved / r.total) * 100 : 0} additionalInfo={`${r.resolved}/${r.total}`} /> },

@@ -66,7 +66,8 @@ from resolve_core.routing import (
     resolve_routing,
 )
 from resolve_core.tags import normalize_tags
-from resolve_core.account_names import sync_account_names
+from resolve_core.account_names import sync_account_names, sync_account_owners
+from resolve_core import audit
 from resolve_core.account_archive import auto_archive, is_archived
 
 logger = logging.getLogger("compass")
@@ -126,6 +127,8 @@ _campaigns_table = _dynamodb.Table(_CAMPAIGNS_TABLE)
 _resources_table = _dynamodb.Table(_RESOURCES_TABLE)
 _stats_table = _dynamodb.Table(_STATS_TABLE) if _STATS_TABLE else None
 _config_table = _dynamodb.Table(_CONFIG_TABLE)
+_AUDIT_TABLE = os.environ.get("AUDIT_TABLE", "")
+_audit_table = _dynamodb.Table(_AUDIT_TABLE) if _AUDIT_TABLE else None
 _orgs = boto3.client("organizations")
 _sns_client = boto3.client("sns", region_name=_AWS_REGION)
 _s3_client = boto3.client("s3", region_name=_AWS_REGION)
@@ -1200,7 +1203,17 @@ def lambda_handler(event: dict, context: Any) -> dict:
         except Exception:  # never let names block reconciliation
             logger.exception("Account name sync failed")
         try:
-            auto_archive(_orgs, _config_table, _stats_table, now_iso)
+            sync_account_owners(_orgs, _config_table, now_iso)
+        except Exception:  # never let owners block reconciliation
+            logger.exception("Account owner sync failed")
+        try:
+            archived = auto_archive(_orgs, _config_table, _stats_table, now_iso)
+            ids = archived.get("archivedIds") or []
+            if ids:
+                audit.record(_audit_table, actor="daily job", action="Archived accounts",
+                             target=", ".join(ids[:5]) + (f" and {len(ids) - 5} more" if len(ids) > 5 else ""),
+                             details={"accountIds": ids[:25], "reason": "left the organization"},
+                             now=now_iso, source="scheduled")
         except Exception:  # never let archiving block reconciliation
             logger.exception("Account archive failed")
 
