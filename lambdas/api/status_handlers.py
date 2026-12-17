@@ -195,6 +195,68 @@ _ACCOUNT_ATTRS = ("account_name", "owner", "account_description", "jira_project"
                   "snow_assignment_group_id", "snow_assignment_group_name")
 
 
+_SNOW_NAMES_PK = "SNOW_GROUP_NAMES"   # {sys_id: {"name", "at"}} looked up for display
+_SNOW_NAME_MAX_AGE_S = 7 * 86400
+_SNOW_LOOKUPS_PER_REQUEST = 5
+
+
+def _snow_client():
+    try:
+        import routing_handlers as rh
+    except ImportError:  # pragma: no cover
+        from lambdas.api import routing_handlers as rh
+    return rh._get_snow_client_or_none()
+
+
+def _fill_snow_group_names(items: List[dict]) -> None:
+    """Add snow_assignment_group_name where only the sys_id was saved (in place).
+
+    Names come from a cache item, refreshed from ServiceNow after a week;
+    at most a few lookups per request, and the sys_id shows if ServiceNow
+    can't be reached.
+    """
+    wanted = {it["snow_assignment_group_id"] for it in items
+              if it and it.get("snow_assignment_group_id") and not it.get("snow_assignment_group_name")}
+    if not wanted:
+        return
+    now = datetime.now(timezone.utc)
+    try:
+        cache = (dh._config_table().get_item(Key={"pk": _SNOW_NAMES_PK}).get("Item") or {}).get("names") or {}
+    except ClientError:
+        logger.exception("Failed to read the ServiceNow group name cache")
+        cache = {}
+
+    def fresh(entry):
+        try:
+            at = datetime.fromisoformat(str(entry.get("at", "")).replace("Z", "+00:00"))
+        except ValueError:
+            return False
+        return (now - at).total_seconds() < _SNOW_NAME_MAX_AGE_S
+
+    stale = sorted(g for g in wanted if not (g in cache and fresh(cache[g])))[:_SNOW_LOOKUPS_PER_REQUEST]
+    if stale:
+        client = _snow_client()
+        found = {}
+        for g in stale if client else []:
+            try:
+                result = client.validate_routing_target(g)
+            except Exception:  # network / auth: show the sys_id this time
+                logger.exception("ServiceNow group lookup failed")
+                break
+            if result.valid and result.target_name and result.target_name != g:
+                found[g] = {"name": str(result.target_name)[:256], "at": now.strftime("%Y-%m-%dT%H:%M:%SZ")}
+        if found:
+            cache.update(found)
+            try:
+                dh._config_table().put_item(Item={"pk": _SNOW_NAMES_PK, "names": cache})
+            except ClientError:
+                logger.exception("Failed to save the ServiceNow group name cache")
+    for it in items:
+        g = (it or {}).get("snow_assignment_group_id")
+        if g and not it.get("snow_assignment_group_name") and cache.get(g, {}).get("name"):
+            it["snow_assignment_group_name"] = cache[g]["name"]
+
+
 def handle_accounts_summary(event, context):
     """GET /api/accounts?scope=active|all — per-account totals across campaigns."""
     params = event.get("queryStringParameters") or {}
@@ -241,6 +303,7 @@ def handle_accounts_summary(event, context):
     except ClientError:
         logger.exception("Failed to read the default route")
         default = {}
+    _fill_snow_group_names([default, *details.values()])
     rows = []
     for acct, acc in accounts.items():
         it = details.get(acct, {})
