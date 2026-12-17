@@ -16,11 +16,12 @@ import Configuration from './Configuration';
 import Testing from './Testing';
 import RoutingHealth from './RoutingHealth';
 import AlertApprovals from './AlertApprovals';
+import AuditTrail from './AuditTrail';
 import Login from './Login';
 import { APP_NAME, APP_PHASE } from './branding';
 import { navigateTo, parseHash } from './hashRoute';
 
-const PAGES = ['dashboard', 'campaigns', 'alert-approvals', 'routing-health', 'configuration', 'testing'];
+const PAGES = ['dashboard', 'campaigns', 'alert-approvals', 'routing-health', 'configuration', 'audit', 'testing'];
 /** The page named in the URL hash (default: dashboard). */
 export function pageFromHash(): string {
   const p = parseHash().page;
@@ -117,6 +118,7 @@ function AuthenticatedApp() {
               ]},
               { type: 'section', text: 'Settings', items: [
                 { type: 'link', text: 'Configuration', href: '#/configuration' },
+                { type: 'link', text: 'Audit Trail', href: '#/audit' },
               ]},
               ...(isAdmin ? [{ type: 'section' as const, text: `${APP_PHASE} Tools`, items: [
                 { type: 'link' as const, text: 'Testing', href: '#/testing' },
@@ -132,6 +134,7 @@ function AuthenticatedApp() {
             {page === 'alert-approvals' && <AlertApprovals isAdmin={isAdmin} notify={notify} />}
             {page === 'routing-health' && <RoutingHealth isAdmin={isAdmin} />}
             {page === 'configuration' && <Configuration config={config} onSave={() => { loadConfig(); notify('success', 'Configuration saved'); }} />}
+            {page === 'audit' && <AuditTrail />}
             {page === 'testing' && isAdmin && <Testing />}
           </>
         }

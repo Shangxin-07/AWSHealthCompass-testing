@@ -84,13 +84,112 @@ def lambda_handler(event, context):
             rbac_error = _check_rbac(event)
             if rbac_error:
                 return rbac_error
-            return handler_fn(event, context)
+            response = handler_fn(event, context)
+            _audit(event, method, path, response)
+            return response
         except Exception:
             # Never expose raw exception details to caller
             logger.exception("Unhandled error in %s %s", method, path)
             return _error(500, "SYS_INTERNAL_ERROR", "An internal error occurred.")
 
     return _error(501, "NOT_IMPLEMENTED", f"Endpoint {method} {path} not yet implemented")
+
+
+# ===================================================================
+# Audit trail (resolve_core.audit)
+# ===================================================================
+
+# Writes worth recording, in words. Anything not listed (previews, dry
+# runs, validation, tests, telemetry) isn't recorded.
+AUDITED: dict[tuple[str, str], str] = {
+    ("POST", "/api/campaigns/{id}/create-tickets"): "Created tickets",
+    ("POST", "/api/reconcile"): "Ran reconciliation",
+    ("POST", "/api/sync"): "Ran ticket sync",
+    ("POST", "/api/config/routing/default"): "Changed default routing",
+    ("POST", "/api/config/routing/accounts"): "Changed account routing",
+    ("POST", "/api/config/routing/import/confirm"): "Imported account routing",
+    ("POST", "/api/config/routing/discover"): "Discovered account names",
+    ("DELETE", "/api/config/routing/accounts/{accountId}"): "Removed account routing",
+    ("POST", "/api/config/routing/strategy"): "Changed routing strategy",
+    ("POST", "/api/config/routing/tags"): "Changed tag routing",
+    ("DELETE", "/api/config/routing/tags/{tagValue}"): "Removed tag routing",
+    ("POST", "/api/config/routing/services"): "Changed service routing",
+    ("DELETE", "/api/config/routing/services/{service}"): "Removed service routing",
+    ("POST", "/api/config/cmdb-routing"): "Changed CMDB routing",
+    ("POST", "/api/config/dispatch"): "Changed alert approval mode",
+    ("PUT", "/api/config/dispatch/rules/{ruleId}"): "Changed dispatch rule",
+    ("DELETE", "/api/config/dispatch/rules/{ruleId}"): "Removed dispatch rule",
+    ("POST", "/api/config/activate"): "Activated integration",
+    ("POST", "/api/config/servicenow"): "Changed ServiceNow connection",
+    ("DELETE", "/api/config/servicenow"): "Removed ServiceNow connection",
+    ("POST", "/api/config/servicenow/ticket-defaults"): "Changed ServiceNow ticket defaults",
+    ("PUT", "/api/config/platform"): "Changed ticketing platform",
+    ("POST", "/api/config/platform"): "Changed ticketing platform",
+    ("PUT", "/api/config/integrations"): "Changed integrations",
+    ("POST", "/api/routing/coverage/recheck"): "Re-checked routing",
+    ("POST", "/api/alerts/whitelist"): "Changed alert approval mode",
+    ("POST", "/api/alerts/approve"): "Approved alert type",
+    ("POST", "/api/alerts/revoke"): "Revoked alert type",
+    ("POST", "/api/alerts/send"): "Sent held-back alerts",
+    ("POST", "/api/config/health-api"): "Changed Health API connection",
+    ("POST", "/api/accounts/archive"): "Archived accounts",
+    ("POST", "/api/accounts/restore"): "Restored accounts",
+    ("POST", "/api/notifications"): "Changed email notification settings",
+    ("POST", "/api/notifications/send"): "Sent the weekly digest",
+    ("POST", "/api/notifications/recipients"): "Added email recipient",
+    ("POST", "/api/notifications/recipients/remove"): "Removed email recipient",
+}
+_TARGET_FIELDS = ("eventTypeCode", "accountId", "email", "service", "tagValue", "ruleId")
+_audit_table = None
+
+
+def _audit_target(event: dict, body: dict) -> str:
+    params = event.get("pathParameters") or {}
+    for key in ("id", "accountId", "tagValue", "service", "ruleId"):
+        if params.get(key):
+            return str(params[key])
+    for key in _TARGET_FIELDS:
+        if isinstance(body.get(key), str) and body[key]:
+            return body[key]
+    ids = body.get("accountIds")
+    if isinstance(ids, list) and ids:
+        return ", ".join(str(i) for i in ids[:5]) + (f" and {len(ids) - 5} more" if len(ids) > 5 else "")
+    if body.get("all") is True:
+        return "all departed accounts"
+    return ""
+
+
+def _audit(event: dict, method: str, path: str, response: dict) -> None:
+    """Record a successful audited write. Never raises."""
+    global _audit_table
+    action = AUDITED.get((method, path))
+    table_name = os.environ.get("AUDIT_TABLE", "")
+    if not action or not table_name or not isinstance(response, dict) or not 200 <= response.get("statusCode", 0) < 300:
+        return
+    try:
+        from resolve_core import audit
+        try:
+            body = json.loads(event.get("body") or "{}")
+        except (TypeError, ValueError):
+            body = {}
+        body = body if isinstance(body, dict) else {}
+        try:
+            result = json.loads(response.get("body") or "{}")
+        except (TypeError, ValueError):
+            result = {}
+        details = audit.safe_fields(body)
+        outcome = audit.safe_fields(result) if isinstance(result, dict) else {}
+        if outcome:
+            details["result"] = outcome
+        auth = (event.get("requestContext") or {}).get("authorizer") or {}
+        if _audit_table is None:
+            _audit_table = _dynamodb.Table(table_name)
+        audit.record(_audit_table, actor=str(auth.get("userId") or auth.get("principalId") or "unknown"),
+                     action=action, target=_audit_target(event, body), details=details,
+                     now=datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                     source="api-key" if auth.get("authMethod") == "api_key" else "dashboard")
+    except Exception:  # the request already succeeded; never fail it over the trail
+        logger.exception("Audit record failed for %s %s", method, path)
 
 
 # ===================================================================
@@ -1012,6 +1111,12 @@ _ROUTES[("POST", "/api/notifications/preview")] = handle_notifications_preview
 _ROUTES[("POST", "/api/notifications/send")] = handle_notifications_send
 _ROUTES[("POST", "/api/notifications/recipients")] = handle_recipient_add
 _ROUTES[("POST", "/api/notifications/recipients/remove")] = handle_recipient_remove
+
+try:
+    from audit_handlers import handle_audit_list  # noqa: E402
+except ImportError:
+    from lambdas.api.audit_handlers import handle_audit_list  # noqa: E402
+_ROUTES[("GET", "/api/audit")] = handle_audit_list
 
 # ===================================================================
 # Setup timer endpoints

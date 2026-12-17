@@ -191,6 +191,10 @@ def handle_system_status(event, context):
     })
 
 
+_ACCOUNT_ATTRS = ("account_name", "owner", "account_description", "jira_project",
+                  "snow_assignment_group_id", "snow_assignment_group_name")
+
+
 def handle_accounts_summary(event, context):
     """GET /api/accounts?scope=active|all — per-account totals across campaigns."""
     params = event.get("queryStringParameters") or {}
@@ -231,10 +235,17 @@ def handle_accounts_summary(event, context):
                 if deadline and (acc["nearestDeadline"] is None or deadline < acc["nearestDeadline"]):
                     acc["nearestDeadline"] = deadline
 
-    names = dh._get_account_names([a for a in accounts if a != "unknown"])
+    details = dh._get_account_items([a for a in accounts if a != "unknown"], _ACCOUNT_ATTRS)
+    try:
+        default = dh._config_table().get_item(Key={"pk": "ROUTING_DEFAULT"}).get("Item") or {}
+    except ClientError:
+        logger.exception("Failed to read the default route")
+        default = {}
     rows = []
     for acct, acc in accounts.items():
-        acc["name"] = names.get(acct, "")
+        it = details.get(acct, {})
+        acc.update(name=it.get("account_name", ""), owner=it.get("owner", ""),
+                   description=it.get("account_description", ""), **dh.account_route(it, default))
         rows.append(acc)
     rows.sort(key=lambda r: (-r["pending"], r["nearestDeadline"] or "9999", r["accountId"]))
     return dh._success(200, {"scope": scope, "campaigns": len(campaigns), "accounts": rows})

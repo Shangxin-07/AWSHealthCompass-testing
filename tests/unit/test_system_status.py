@@ -127,12 +127,21 @@ def test_accounts_summary_across_campaigns(env):
                            "ticketStatus": "none"})
     for cid in "ABC":
         cs.recount_campaign(res, stats, camps, cid, "now")
+    cfg = r.Table("compass-config")
+    cfg.put_item(Item={"pk": "ROUTING#600000000001", "account_name": "name-01", "owner": "app.owner@example.org",
+                       "account_description": "Payments app", "snow_assignment_group_id": "g1",
+                       "snow_assignment_group_name": "Cloud Team"})
+    cfg.put_item(Item={"pk": "ROUTING#600000000002", "account_name": "name-02"})
+    cfg.put_item(Item={"pk": "ROUTING_DEFAULT", "jira_project": "OPS"})
     body = json.loads(sh.handle_accounts_summary({"queryStringParameters": {"scope": "active"}}, None)["body"])
     assert body["campaigns"] == 2
     a1, a2 = body["accounts"]
     assert (a1["accountId"], a1["pending"], a1["resolved"], a1["campaigns"], a1["campaignsWithPending"],
             a1["nearestDeadline"], a1["name"]) == ("600000000001", 2, 1, 2, 2, "2026-11-25T00:00:00Z", "name-01")
     assert (a2["accountId"], a2["pending"], a2["resolved"], a2["nearestDeadline"]) == ("600000000002", 0, 2, None)
+    assert (a1["owner"], a1["description"], a1["route"], a1["routeSource"]) == \
+        ("app.owner@example.org", "Payments app", "ServiceNow: Cloud Team", "account")
+    assert (a2["owner"], a2["route"], a2["routeSource"]) == ("", "Jira: OPS", "default")
     allb = json.loads(sh.handle_accounts_summary({"queryStringParameters": {"scope": "all"}}, None)["body"])
     assert {a["accountId"]: a["pending"] for a in allb["accounts"]}["600000000002"] == 1
     assert sh.handle_accounts_summary({"queryStringParameters": {"scope": "bogus"}}, None)["statusCode"] == 400

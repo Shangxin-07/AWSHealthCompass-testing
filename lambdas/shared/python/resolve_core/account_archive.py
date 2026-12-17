@@ -133,7 +133,8 @@ def auto_cap(org: Dict[str, str]) -> int:
 
 
 def archive(config_table: Any, accounts: Iterable[dict], by: str, reason: str,
-            now: str, override_restored: bool = False) -> Dict[str, int]:
+            now: str, override_restored: bool = False,
+            archived_ids: Optional[List[str]] = None) -> Dict[str, int]:
     """Write archive records; an account already archived is left as it was.
 
     A restored account is archived again only with override_restored (the
@@ -162,6 +163,8 @@ def archive(config_table: Any, accounts: Iterable[dict], by: str, reason: str,
                 **kw,
             )
             archived += 1
+            if archived_ids is not None:
+                archived_ids.append(acct)
         except ClientError as exc:
             if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
                 skipped += 1
@@ -221,7 +224,8 @@ def auto_archive(orgs_client: Any, config_table: Any, stats_table: Optional[Any]
     if len(departed) > cap:
         logger.warning("Account archive capped — %d departed, archiving %d; "
                        "use Configuration to archive the rest", len(departed), cap)
-    result = archive(config_table, departed[:cap], AUTO_BY, REASON_LEFT, now)
-    result.update({"status": "completed", "departed": len(departed), "cap": cap})
+    ids: List[str] = []
+    result = archive(config_table, departed[:cap], AUTO_BY, REASON_LEFT, now, archived_ids=ids)
+    result.update({"status": "completed", "departed": len(departed), "cap": cap, "archivedIds": ids})
     logger.info("Account archive — %s", result)
     return result
