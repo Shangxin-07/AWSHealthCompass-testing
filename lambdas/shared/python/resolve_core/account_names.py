@@ -90,7 +90,7 @@ def sync_account_names(orgs_client: Any, config_table: Any, now: str) -> Dict[st
 # ---------------------------------------------------------------- owners
 
 _MAX_TAG = 256
-_OWNER_BUDGET_S = 120.0
+_OWNER_BUDGET_S = 300.0   # ~385 accounts took 170 s in prod; the rest carry over
 
 
 def pick_owner_tags(tags: List[dict]) -> Tuple[str, str]:
@@ -173,23 +173,28 @@ def sync_account_owners(orgs_client: Any, config_table: Any, now: str,
                 return {"status": "skipped", "reason": code}
             failed += 1
             continue
-        checked += 1
         sets, removes, values = ["owner_synced_at = :u", "account_id = :a"], [], {":u": now, ":a": acct}
+        names: Dict[str, str] = {}
         for attr, ref, val in (("owner", "#o", owner), ("account_description", "#d", desc)):
             if val:
                 sets.append(f"{ref} = :{attr}")
                 values[f":{attr}"] = val
+                names[ref] = attr
             elif have.get(attr):
                 removes.append(ref)
-        if owner != (have.get("owner") or "") or desc != (have.get("account_description") or ""):
-            changed += 1
+                names[ref] = attr
         expr = "SET " + ", ".join(sets) + (" REMOVE " + ", ".join(removes) if removes else "")
+        kw: Dict[str, Any] = {"ExpressionAttributeNames": names} if names else {}   # unused names are rejected
         try:
             config_table.update_item(Key={"pk": f"{_PREFIX}{acct}"}, UpdateExpression=expr,
-                                     ExpressionAttributeValues=values,
-                                     ExpressionAttributeNames={"#o": "owner", "#d": "account_description"})
+                                     ExpressionAttributeValues=values, **kw)
         except ClientError:
+            logger.exception("Account owner write failed for %s", acct)
             failed += 1
+            continue
+        checked += 1
+        if owner != (have.get("owner") or "") or desc != (have.get("account_description") or ""):
+            changed += 1
     result = {"status": "completed", "orgAccounts": len(org), "checked": checked,
               "changed": changed, "failed": failed, "remaining": len(org) - checked - failed}
     logger.info("Account owner sync — %s", result)

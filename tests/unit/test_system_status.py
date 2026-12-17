@@ -182,3 +182,36 @@ def test_reconcile_now_refused_while_switch_off(env):
 def test_health_api_routes_registered():
     src = open(os.path.join(ROOT, "lambdas/api/handler.py")).read()
     assert '("GET", "/api/config/health-api")' in src and '("POST", "/api/config/health-api")' in src
+
+
+def test_accounts_summary_names_servicenow_groups_saved_by_id(env):
+    sh, dh, r, _ = env
+    from resolve_core import campaign_stats as cs
+    camps, res, stats = r.Table("compass-campaigns"), r.Table("compass-resources"), r.Table("compass-campaign-stats")
+    camps.put_item(Item={"campaignId": "A", "status": "ACTIVE", "startTime": "2026-12-01T00:00:00Z", "statsVersion": 1})
+    res.put_item(Item={"campaignId": "A", "trackingKey": "r0", "accountId": "600000000001", "healthStatus": "PENDING",
+                       "ticketStatus": "none"})
+    cs.recount_campaign(res, stats, camps, "A", "now")
+    cfg = r.Table("compass-config")
+    gid = "6d92f3fddb8598105c7984a214961915"
+    cfg.put_item(Item={"pk": "ROUTING_DEFAULT", "snow_assignment_group_id": gid})
+
+    calls = []
+
+    class Result:
+        valid, target_name = True, "Cloud Platform Team"
+
+    class Client:
+        def validate_routing_target(self, g):
+            calls.append(g)
+            return Result()
+    sh._snow_client = lambda: Client()
+    get = lambda: json.loads(sh.handle_accounts_summary({"queryStringParameters": {}}, None)["body"])["accounts"][0]
+    assert get()["route"] == "ServiceNow: Cloud Platform Team"
+    assert get()["route"] == "ServiceNow: Cloud Platform Team"
+    assert calls == [gid]                                    # second load used the cache
+    assert cfg.get_item(Key={"pk": "SNOW_GROUP_NAMES"})["Item"]["names"][gid]["name"] == "Cloud Platform Team"
+
+    cfg.delete_item(Key={"pk": "SNOW_GROUP_NAMES"})
+    sh._snow_client = lambda: None                            # ServiceNow not connected: show the id
+    assert get()["route"] == f"ServiceNow: {gid}"

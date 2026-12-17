@@ -255,3 +255,41 @@ def test_seed_skips_history_already_recorded(tables):
     audit.record(t, actor="bob", action="Approved alert type", target="AWS_NEW", now="2026-12-16T03:00:00.120Z")
     assert audit.seed_once(t, cfg, NOW) == 1
     assert sorted(e.get("target") for e in entries(tables)) == ["AWS_NEW", "AWS_OLD"]
+
+
+class RecordingTable:
+    """Passes calls to the moto table, and fails like DynamoDB on unused ExpressionAttributeNames."""
+    def __init__(self, table):
+        self.t, self.updates = table, []
+
+    def scan(self, **kw):
+        return self.t.scan(**kw)
+
+    def update_item(self, **kw):
+        self.updates.append(kw)
+        text = kw["UpdateExpression"]
+        unused = [n for n in kw.get("ExpressionAttributeNames", {}) if n not in text]
+        if unused:
+            raise ClientError({"Error": {"Code": "ValidationException",
+                                         "Message": f"unused in expressions: {unused}"}}, "UpdateItem")
+        return self.t.update_item(**kw)
+
+
+def test_owner_sync_owner_only_or_description_only(tables):
+    cfg = RecordingTable(tables.Table("compass-config"))
+    tags = {A: [{"Key": "curtin:primary-contact-owner-email", "Value": "pat@example.org"}],
+            B: [{"Key": "curtin:description", "Value": "Payments"}],
+            C: []}
+    out = sync_account_owners(orgs(tags), cfg, NOW)
+    assert (out["checked"], out["failed"], out["remaining"]) == (3, 0, 0), out
+    assert tables.Table("compass-config").get_item(Key={"pk": f"ROUTING#{A}"})["Item"]["owner"] == "pat@example.org"
+    assert tables.Table("compass-config").get_item(Key={"pk": f"ROUTING#{B}"})["Item"]["account_description"] == "Payments"
+    assert "ExpressionAttributeNames" not in [u for u in cfg.updates if f"ROUTING#{C}" in u["Key"]["pk"]][0]
+
+
+def test_owner_sync_counts_write_failures_once(tables):
+    class Failing(RecordingTable):
+        def update_item(self, **kw):
+            raise ClientError({"Error": {"Code": "ProvisionedThroughputExceededException", "Message": "x"}}, "UpdateItem")
+    out = sync_account_owners(orgs({}), Failing(tables.Table("compass-config")), NOW)
+    assert (out["checked"], out["failed"], out["remaining"]) == (0, 3, 0), out
