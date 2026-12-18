@@ -340,3 +340,69 @@ def test_routes_and_api_resources_registered():
     assert "if is_archived(_config_table, affected_account):" in recon
     proc = open(os.path.join(ROOT, "lambdas/processor/handler.py")).read()
     assert proc.index("if is_archived(_config_table, affected_account):") < proc.index("_publish_to_sns(std_event, campaign_id)\n")
+
+
+# ---------------------------------------------------------------- hardening (fail closed, totals)
+
+def test_create_tickets_fails_closed_when_archive_unreadable(campaign, monkeypatch):
+    h, dh, res, camps, sns = campaign
+
+    def boom(_table):
+        raise ClientError({"Error": {"Code": "ProvisionedThroughputExceededException", "Message": "x"}}, "Scan")
+    dh._clear_archive_cache()
+    monkeypatch.setattr(dh.account_archive, "load_archived", boom)
+    code, body = _create(dh)
+    assert code == 503 and body["error"]["code"] == "ARCHIVE_UNAVAILABLE"
+    assert sns.publish.call_count == 0
+    assert "campaignStatus" not in camps.get_item(Key={"campaignId": "ACM:1"})["Item"]   # never locked
+    # Pages still work (and show everything) when the archive can't be read.
+    assert dh._archived_ids() == frozenset()
+
+
+def test_create_tickets_sees_archive_made_in_another_instance(campaign):
+    import time
+    h, dh, res, _, sns = campaign
+    # This instance cached "nothing archived" 5 s ago (fresh for pages, stale for ticketing).
+    dh._archive_cache.update(at=time.monotonic() - 5, ids=frozenset())
+    assert dh._archived_ids() == frozenset()
+    code, body = _create(dh)
+    assert code < 300, body
+    published = json.dumps([c.kwargs or c.args for c in sns.publish.call_args_list], default=str)
+    assert "r-live" in published and "r-gone" not in published
+
+
+def test_alert_approvals_counts_leave_out_archived_accounts(campaign, monkeypatch):
+    h, dh, res, camps, sns = campaign
+    stats = boto3.resource("dynamodb", region_name="us-east-1").Table("compass-campaign-stats")
+    stats.put_item(Item={"campaignId": "LAM:1", "accountId": GONE, "total": 3})
+    camps.put_item(Item={"campaignId": "LAM:1", "service": "LAMBDA", "eventTypeCode": "AWS_LAMBDA_X",
+                         "eventTypeCategory": "scheduledChange", "status": "FILTERED", "dispatched": False,
+                         "totalResourceCount": 3, "statsVersion": 1})
+    camps.update_item(Key={"campaignId": "ACM:1"}, UpdateExpression="SET eventTypeCategory = :c",
+                      ExpressionAttributeValues={":c": "scheduledChange"})
+    spec = importlib.util.spec_from_file_location("alert_h_t", os.path.join(ROOT, "lambdas/api/alert_handlers.py"))
+    ah = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ah)
+    ah.dh = dh
+    body = json.loads(ah.handle_alerts_list({}, None)["body"])
+    types = {t["eventTypeCode"]: t for t in body["types"]}
+    assert "AWS_LAMBDA_X" not in types                        # only an archived account
+    acm = types["AWS_ACM_X"]
+    assert (acm["campaigns"], acm["accounts"], acm["resources"]) == (1, 1, 3)   # GONE's 2 left out
+
+
+def test_campaign_list_totals_leave_out_archived_accounts(api, monkeypatch):
+    h, dh, config = api
+    stats = boto3.resource("dynamodb", region_name="us-east-1").Table("compass-campaign-stats")
+    stats.update_item(Key={"campaignId": "ACM:1", "accountId": GONE}, UpdateExpression="SET resolved = :r",
+                      ExpressionAttributeValues={":r": 1})
+    camps = [{"campaignId": "ACM:1", "service": "ACM", "eventTypeCode": "AWS_X", "status": "ACTIVE",
+              "createdAt": "2026-12-01", "totalResourceCount": 5, "resolvedCount": 2}]
+    real_table = dh._dynamodb.Table
+    monkeypatch.setattr(dh, "_dynamodb", MagicMock(Table=lambda n: MagicMock(
+        **{"scan.return_value": {"Items": camps}}) if n == dh.CAMPAIGNS_TABLE else real_table(n)))
+    before = json.loads(dh.handle_campaigns_list({}, None)["body"])[0]
+    assert (before["totalResources"], before["resolvedResources"]) == (5, 2)
+    call(h.handle_archive, {"accountIds": [GONE]})
+    after = json.loads(dh.handle_campaigns_list({}, None)["body"])[0]
+    assert (after["totalResources"], after["resolvedResources"]) == (3, 1)   # GONE: 2 total, 1 resolved
