@@ -379,7 +379,19 @@ class ApiStack(cdk.Stack):
         # ---------------------------------------------------------------
         # API Lambda
         # ---------------------------------------------------------------
-        cors_allow_origin = self.node.try_get_context("cors_allow_origin") or "*"
+        # CORS: the dashboard calls the API cross-origin. Allow exactly the
+        # dashboard's origins (each custom hostname, plus CloudFront's own
+        # domain), unless -c cors_allow_origin=<origin>[,<origin>...] says
+        # otherwise ("*" still works for testing). The router echoes the
+        # caller's origin when it's on the list (lambdas/api/handler.py).
+        ctx_origins = self.node.try_get_context("cors_allow_origin")
+        if ctx_origins:
+            cors_origins = [o.strip() for o in str(ctx_origins).split(",") if o.strip()]
+        else:
+            cors_origins = ([f"https://{h}" for h in (dashboard_hostnames or [])]
+                            + [f"https://{dashboard_distribution.distribution_domain_name}"])
+        cors_allow_origin = cors_origins[0]          # fixed-value places (WAF block response)
+        cors_origin_list = ",".join(cors_origins)
 
         api_log_group = logs.LogGroup(
             self, "ApiLambdaLogGroup",
@@ -405,7 +417,7 @@ class ApiStack(cdk.Stack):
                 "STATS_TABLE": stats_table.table_name,
                 "CONFIG_TABLE": config_table.table_name,
                 "JIRA_SECRET_ARN": jira_secret.secret_arn,
-                "CORS_ALLOW_ORIGIN": cors_allow_origin,
+                "CORS_ALLOW_ORIGIN": cors_origin_list,
                 "RECONCILIATION_FUNCTION_NAME": self.reconciliation_fn.function_name,
                 "SYNC_FUNCTION_NAME": self.sync_fn.function_name,
                 "INTEGRATION_TOPIC_ARN": integration_topic.topic_arn,
@@ -524,7 +536,7 @@ class ApiStack(cdk.Stack):
                 ),
             ),
             default_cors_preflight_options=apigateway.CorsOptions(
-                allow_origins=[cors_allow_origin],
+                allow_origins=cors_origins,
                 allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
                 allow_headers=["Content-Type", "x-api-key", "Authorization"],
                 max_age=Duration.seconds(300),
@@ -540,8 +552,13 @@ class ApiStack(cdk.Stack):
             self.api.add_gateway_response(
                 f"GatewayResponse{response_type.response_type}",
                 type=response_type,
+                # Gateway errors (401 from the authorizer, 429, 5xx) carry no
+                # data; echoing the caller's origin lets the dashboard read a
+                # 401 on any of its hostnames and refresh the sign-in.
                 response_headers={
-                    "Access-Control-Allow-Origin": f"'{cors_allow_origin}'",
+                    "Access-Control-Allow-Origin": ("'*'" if cors_origins == ["*"]
+                                                    else "method.request.header.Origin"),
+                    "Vary": "'Origin'",
                     "Access-Control-Allow-Headers": "'Content-Type, x-api-key, Authorization'",
                 },
             )

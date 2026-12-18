@@ -77,6 +77,10 @@ def lambda_handler(event, context):
         "requestId": request_id,
     }))
 
+    return _with_cors(event, _dispatch(event, context, method, path))
+
+
+def _dispatch(event, context, method: str, path: str) -> dict:
     handler_fn = _ROUTES.get((method, path))
     if handler_fn:
         try:
@@ -93,6 +97,39 @@ def lambda_handler(event, context):
             return _error(500, "SYS_INTERNAL_ERROR", "An internal error occurred.")
 
     return _error(501, "NOT_IMPLEMENTED", f"Endpoint {method} {path} not yet implemented")
+
+
+# ===================================================================
+# CORS
+# ===================================================================
+
+def _allowed_origins() -> list:
+    return [o.strip() for o in os.environ.get("CORS_ALLOW_ORIGIN", "*").split(",") if o.strip()] or ["*"]
+
+
+def _with_cors(event: dict, response: dict) -> dict:
+    """Set Access-Control-Allow-Origin on every response, in one place.
+
+    The handler modules each add CORS_ALLOW_ORIGIN as-is; it's a list of
+    the dashboard's origins now, so it's replaced here: the caller's
+    origin when it's on the list, else the first (which the browser then
+    refuses). "*" keeps the old allow-everything behaviour.
+    """
+    if not isinstance(response, dict):
+        return response
+    allowed = _allowed_origins()
+    headers = dict(response.get("headers") or {})
+    if allowed == ["*"]:
+        headers["Access-Control-Allow-Origin"] = "*"
+    else:
+        req = {k.lower(): v for k, v in (event.get("headers") or {}).items() if isinstance(k, str)}
+        origin = req.get("origin") or ""
+        headers["Access-Control-Allow-Origin"] = origin if origin in allowed else allowed[0]
+        vary = headers.get("Vary", "")
+        if "origin" not in vary.lower():
+            headers["Vary"] = f"{vary}, Origin" if vary else "Origin"
+    response["headers"] = headers
+    return response
 
 
 # ===================================================================
