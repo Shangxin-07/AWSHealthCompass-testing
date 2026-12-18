@@ -160,18 +160,38 @@ def _config_table():
 # Archived (departed) accounts — read on most requests, so cached briefly
 # per warm Lambda. Archive/restore through this Lambda clears the cache.
 _ARCHIVE_TTL_S = 30
+_ARCHIVE_STRICT_TTL_S = 2   # ticketing: fresh, but one read covers a Send now batch
 _archive_cache: dict = {"at": 0.0, "ids": frozenset()}
 
 
-def _archived_ids() -> frozenset:
+class ArchiveUnavailable(Exception):
+    """The archive list couldn't be read (strict callers only)."""
+
+
+_ARCHIVE_UNAVAILABLE_MESSAGE = ("Couldn't check which accounts are archived, so no tickets were created. "
+                                "Try again in a moment.")
+
+
+def _archived_ids(strict: bool = False) -> frozenset:
+    """Archived account IDs.
+
+    Pages read the 30 s cache and show everything if the archive can't be
+    read. Ticketing passes strict=True: a read at most 2 s old (so an
+    archive or restore in another Lambda instance counts at once), and
+    ArchiveUnavailable instead of treating every account as live.
+    """
     import time
     now = time.monotonic()
-    if _archive_cache["at"] and now - _archive_cache["at"] < _ARCHIVE_TTL_S:
+    max_age = _ARCHIVE_STRICT_TTL_S if strict else _ARCHIVE_TTL_S
+    if _archive_cache["at"] and now - _archive_cache["at"] < max_age:
         return _archive_cache["ids"]
     try:
         ids = frozenset(account_archive.load_archived(_config_table()))
-    except Exception:  # never let the archive break a page
-        logger.exception("Failed to read archived accounts; none hidden")
+    except Exception as exc:
+        if strict:
+            logger.exception("Failed to read archived accounts; not ticketing")
+            raise ArchiveUnavailable() from exc
+        logger.exception("Failed to read archived accounts; none hidden")   # never break a page
         return frozenset()
     _archive_cache.update(at=now, ids=ids)
     return ids
@@ -293,7 +313,7 @@ def handle_campaigns_list(event, context):
 
 
 def _campaign_accounts() -> dict:
-    """campaignId -> sorted account IDs with resources, from the per-account stats.
+    """campaignId -> {account ID: (total, resolved)} for accounts with resources.
 
     One projected scan of the (small) stats table. {} when there's no stats
     table or the scan fails: callers fall back to affectedAccount.
@@ -302,21 +322,23 @@ def _campaign_accounts() -> dict:
     if table is None:
         return {}
     out: dict = {}
-    kw = {"ProjectionExpression": "campaignId, accountId, #t", "ExpressionAttributeNames": {"#t": "total"}}
+    kw = {"ProjectionExpression": "campaignId, accountId, #t, #r",
+          "ExpressionAttributeNames": {"#t": "total", "#r": "resolved"}}
     try:
         while True:
             resp = table.scan(**kw)
             for it in resp.get("Items", []):
                 acct = it.get("accountId", "")
-                if acct and acct != "unknown" and int(it.get("total", 0) or 0) > 0:
-                    out.setdefault(it.get("campaignId", ""), set()).add(acct)
+                total = int(it.get("total", 0) or 0)
+                if acct and acct != "unknown" and total > 0:
+                    out.setdefault(it.get("campaignId", ""), {})[acct] = (total, int(it.get("resolved", 0) or 0))
             if "LastEvaluatedKey" not in resp:
                 break
             kw["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
     except ClientError:
         logger.exception("Failed to scan campaign stats for account lists")
         return {}
-    return {cid: sorted(a) for cid, a in out.items()}
+    return out
 
 
 def _add_campaign_accounts(campaigns: list) -> None:
@@ -324,16 +346,24 @@ def _add_campaign_accounts(campaigns: list) -> None:
 
     Archived accounts move to archivedAccounts; a campaign whose accounts
     are all archived is marked archived (hidden by default in the UI).
+    Their resources come out of totalResources / resolvedResources, so the
+    totals match what's listed.
     """
     by_campaign = _campaign_accounts()
     archived = _archived_ids()
     for c in campaigns:
-        accts = by_campaign.get(c["campaignId"])
+        counts = by_campaign.get(c["campaignId"]) or {}
+        accts = sorted(counts)
         if not accts:   # legacy / never-counted campaign
             accts = [c["affectedAccount"]] if valid_account(c.get("affectedAccount")) else []
         c["accounts"] = [a for a in accts if a not in archived]
         c["archivedAccounts"] = [a for a in accts if a in archived]
         c["archived"] = bool(accts) and not c["accounts"]
+        if c["archivedAccounts"] and not c["archived"]:
+            gone_total = sum(counts.get(a, (0, 0))[0] for a in c["archivedAccounts"])
+            gone_resolved = sum(counts.get(a, (0, 0))[1] for a in c["archivedAccounts"])
+            c["totalResources"] = max(0, c.get("totalResources", 0) - gone_total)
+            c["resolvedResources"] = min(c["totalResources"], max(0, c.get("resolvedResources", 0) - gone_resolved))
     names = _get_account_names(sorted({a for c in campaigns for a in c["accounts"]}))
     for c in campaigns:
         c["accountNames"] = {a: names[a] for a in c["accounts"] if a in names}
@@ -660,7 +690,11 @@ def handle_create_tickets(event, context):
 
     # Archived accounts are never ticketed. If they're all that's left to
     # ticket, say so rather than reporting "all ticketed" with nothing sent.
-    archived = _archived_ids()
+    # Fail closed: if the archive can't be read, don't ticket anyone.
+    try:
+        archived = _archived_ids(strict=True)
+    except ArchiveUnavailable:
+        return _error(503, "ARCHIVE_UNAVAILABLE", _ARCHIVE_UNAVAILABLE_MESSAGE)
     unticketed_all = [r for r in resources if not r.get("ticketId") or r.get("ticketId") == "none"]
     if unticketed_all and all(r.get("accountId") in archived for r in unticketed_all):
         return _error(400, "ALL_ARCHIVED", _ALL_ARCHIVED_MESSAGE)

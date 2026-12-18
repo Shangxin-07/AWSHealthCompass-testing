@@ -82,7 +82,7 @@ def _parse_type(event: dict) -> tuple:
 def _campaigns_of(code: Optional[str] = None, cat: Optional[str] = None) -> List[dict]:
     items = _scan(dh._dynamodb.Table(dh.CAMPAIGNS_TABLE), ProjectionExpression=(
         "campaignId, service, eventTypeCode, eventTypeCategory, #s, dispatched, statsVersion, "
-        "totalResourceCount, updatedAt, createdAt, campaignType"),
+        "totalResourceCount, updatedAt, createdAt, campaignType, affectedAccount"),
         ExpressionAttributeNames={"#s": "status"})
     if code is not None:
         items = [c for c in items if c.get("eventTypeCode") == code and c.get("eventTypeCategory") == cat]
@@ -110,7 +110,15 @@ def handle_alerts_list(event, context):
     by_id = {r.get("rule_id"): r for r in rules}
 
     types: Dict[tuple, dict] = {}
+    archived = dh._archived_ids()
     for c in campaigns:
+        stats = dh._campaign_stats_items(c, include_archived=True)
+        live = [it for it in stats if it.get("accountId") not in archived]
+        counted = [it for it in stats if int(it.get("total", 0) or 0) > 0]
+        if counted and all(it.get("accountId") in archived for it in counted):
+            continue   # only archived accounts: hidden everywhere else too
+        if not stats and c.get("affectedAccount") in archived:
+            continue   # legacy campaign of an archived account
         key = (c.get("eventTypeCode", ""), c.get("eventTypeCategory", ""))
         t = types.setdefault(key, {
             "eventTypeCode": key[0], "eventTypeCategory": key[1], "service": c.get("service", ""),
@@ -119,9 +127,10 @@ def handle_alerts_list(event, context):
         t["campaigns"] += 1
         if is_held_back(c):
             t["heldBack"] += 1
-        t["resources"] += int(c.get("totalResourceCount", 0) or 0)
+        t["resources"] += (sum(int(it.get("total", 0) or 0) for it in live) if stats
+                           else int(c.get("totalResourceCount", 0) or 0))
         t["lastSeen"] = max(t["lastSeen"], c.get("updatedAt") or c.get("createdAt") or "")
-        for it in dh._campaign_stats_items(c):
+        for it in live:
             a = campaign_stats.summarize_account(it)
             t["accounts"].add(a["accountId"])
             if a["unticketedUnresolved"] > 0:
